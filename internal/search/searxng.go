@@ -140,7 +140,7 @@ func (c *Client) SearchMeta(ctx context.Context, q Query) ([]Result, []string, m
 		if !isTransient(err) {
 			break
 		}
-		c.log.Warn("searxng transient failure, retrying", "attempt", attempt+1, "error", err)
+		observability.FromContext(ctx).Warn("searxng transient failure, retrying", "attempt", attempt+1, "error", err)
 	}
 	return nil, nil, nil, lastErr
 }
@@ -191,7 +191,7 @@ func (c *Client) onceMeta(ctx context.Context, q Query) ([]Result, []string, map
 		if err != nil {
 			return nil, err
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 		if err != nil {
 			return nil, err
@@ -256,7 +256,7 @@ func (c *Client) Healthy(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16))
 	if resp.StatusCode >= 500 {
 		return fmt.Errorf("searxng health status %d", resp.StatusCode)

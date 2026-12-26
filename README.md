@@ -85,7 +85,9 @@ directly from the captured JSON (API keys and internal endpoints removed).
 | MCP stdio handshake | [![MCP](docs/assets/demo-mcp.png)](docs/assets/demo-mcp.png) |
 
 The rendered captures are in `docs/assets/`; raw third-party page bodies are
-not committed. Regenerate them from actual responses, never from mock data.
+not committed. Regenerate them from actual responses, never from mock data. The
+`GET /usage` capture predates the `?period=` selector and `Idempotency-Key`
+support, so its body shows the lifetime shape only.
 
 ## Documentation
 
@@ -96,6 +98,7 @@ not committed. Regenerate them from actual responses, never from mock data.
 | [Docs index](DOCS.md) | API quick reference, auth, SDK base-URL examples, Exa facade, health model |
 | [Contributing](CONTRIBUTING.md) | dev setup, tests, PR checklist, adding config/engines |
 | [Security](SECURITY.md) | private vulnerability reporting, scope, operator hardening |
+| [Website source](site/README.md) | static landing/docs/status/MCP pages served at astragpt.dev |
 | [MCP server](docs/mcp.md) | stdio + HTTP tools, client setup, security and troubleshooting |
 | [MCP architecture](docs/mcp-architecture.md) | adapter topology, JSON-RPC lifecycle, tool map, failure modes |
 | [Search architecture](docs/search-architecture.md) | discovery, extraction, reranking, floors and budgets |
@@ -134,6 +137,34 @@ curl -sS -X POST http://localhost:8080/search \
   -H "Authorization: Bearer $(grep '^API_KEY=' .env | cut -d= -f2)" \
   -d '{"query":"golang context cancellation","max_results":3}' | jq
 ```
+
+## Install a release
+
+Every tagged version publishes static binaries (linux/darwin amd64+arm64,
+windows zip) with a checksums file at
+[Releases](https://github.com/codewith-aditya/tavilyd/releases):
+
+```bash
+TAG=v1.0.1; OS=linux; ARCH=amd64
+curl -LO "https://github.com/codewith-aditya/tavilyd/releases/download/$TAG/tavilyd_${TAG#v}_${OS}_${ARCH}.tar.gz"
+curl -LO "https://github.com/codewith-aditya/tavilyd/releases/download/$TAG/checksums.txt"
+sha256sum -c checksums.txt --ignore-missing
+tar -xzf "tavilyd_${TAG#v}_${OS}_${ARCH}.tar.gz"
+cd "tavilyd_${TAG#v}_${OS}_${ARCH}" && ./tavilyd
+```
+
+Container images are published for the same tag (`linux/amd64`, `linux/arm64`):
+
+```bash
+docker pull ghcr.io/codewith-aditya/tavilyd:v1.0.1
+docker pull ghcr.io/codewith-aditya/tavilyd-proxyrelay:v1.0.1
+```
+
+Each archive holds the API server (`tavilyd`), the MCP adapter (`tavilyd-mcp`)
+and the proxy relay (`tavilyd-proxyrelay`), plus `README.md`, `LICENSE` and
+`.env.example`. The binaries are `CGO_ENABLED=0`, so they run on distroless or
+scratch images. [RELEASING.md](RELEASING.md) covers tagging, the workflow and how
+to push this tree to the remote without rewriting its history.
 
 ## GPU reranker
 
@@ -256,29 +287,41 @@ curl -sS http://localhost:8080/health | jq
 
 ### GET /usage
 
-Returns all-time counters for the calling key:
+Per-key consumption, for the lifetime of the key or for one calendar month:
+
+| Query | Window |
+|---|---|
+| none, or `?period=all` | everything the key ever recorded (default, unchanged) |
+| `?period=month` | the current calendar month, UTC |
+| `?period=2026-11` | one explicit month |
+
+```bash
+curl -sS "http://localhost:8080/usage?period=month" -H "Authorization: Bearer $KEY" | jq
+```
 
 ```json
 {
-  "period": "all-time",
-  "requests": 4,
-  "searches": 2,
-  "extracts": 0,
-  "maps": 0,
-  "crawls": 0,
-  "research": 0,
-  "credits": 2,
-  "tokens_in": 10,
-  "tokens_out": 320,
-  "last_used": "2026-11-23T04:06:10Z",
+  "period": "2026-11",
+  "period_start": "2026-11-01T00:00:00Z",
+  "period_end": "2026-12-01T00:00:00Z",
+  "requests": 4, "searches": 2, "extracts": 0, "maps": 0, "crawls": 0,
+  "research": 0, "credits": 2, "tokens_in": 10, "tokens_out": 320,
+  "quota_period": "month", "quota_period_label": "2026-11",
+  "credit_limit": 1000, "credits_remaining": 998,
   "rate_limit": {"rps": 10, "burst": 20, "rpm": 600},
-  "credit_limit": 1000,
-  "credits_remaining": 998
+  "last_used": "2026-11-23T04:06:10Z"
 }
 ```
 
-With `CREDIT_LIMIT` set, requests that would cross the cap return **402 Payment
-Required** with `X-Credits-Limit/Used/Remaining` headers; 429 remains the
+Counters are written to the lifetime bucket **and** to the calendar-month bucket
+in the same Redis pipeline, so a new month starts at zero without a reset job.
+`period_start`/`period_end` are present for monthly windows, and `quota_period`
+says which window `credit_limit`/`credits_remaining` describe. An unknown
+selector is a **400**, never a silent fallback to another bucket.
+
+With `CREDIT_LIMIT` set — or `CREDIT_LIMIT_PERIOD=month` plus
+`CREDIT_LIMIT_MONTHLY` — a request that would cross the cap returns **402 Payment
+Required** with `X-Credits-Limit/Used/Remaining` headers; `429` remains the
 per-second rate-limit response.
 
 ### POST /exa/search and POST /exa/contents
@@ -335,8 +378,14 @@ Response:
   TEI returns raw logits).
 - `raw_content` is the full Markdown of the page when `include_raw_content` is
   true, otherwise `null`.
-- `answer` is always `null` and `images` always `[]`: they are accepted for
-  compatibility, not implemented.
+- `max_results` must be between **1 and 20** (default 10). `0` is a `400`: it used
+  to answer with an empty payload that then poisoned the cache entry of the
+  equivalent 5-result query.
+- `include_answer` returns a 2–4 sentence answer grounded in the returned sources
+  when an LLM is configured, and `answer: null` plus `X-Answer-Status: unavailable`
+  otherwise. The answer is generated **inside** the cached payload, so repeated
+  queries do not pay for a second generation.
+- `images` is `[]` unless `include_images` is set.
 - Partial results are returned when the 6 s deadline elapses; the response then
   carries `X-Partial-Results: true`.
 
@@ -366,16 +415,55 @@ Blocked destinations (private, loopback, link-local, CGNAT, metadata) appear in
 ### Errors
 
 ```json
-{"detail": {"error": "search_depth must be one of: basic, advanced"}}
+{
+  "detail": {
+    "error": "search_depth must be one of: basic, advanced",
+    "request_id": "7d1f0c4e-9c1a-4f2b-8c33-2b0f5d9d1f7a"
+  }
+}
 ```
+
+`request_id` is echoed in the body as well as the `X-Request-ID` header, so a
+client report maps to exactly one line in the server log. Every failed request
+logs a structured line with the same id, the matched route, the status, an
+`outcome` (`client_error` / `server_error`) and the wrapped cause.
 
 | Status | When |
 |---|---|
+| 400 | invalid value (e.g. `max_results: 0`, unknown `period`) |
 | 401 | missing/invalid key (when `API_KEY` is set) |
+| 402 | credit limit exceeded (`CREDIT_LIMIT`, or `CREDIT_LIMIT_MONTHLY`) |
 | 422 | schema or limit violation; body too large |
 | 429 | per-key rate limit, with `Retry-After` |
 | 502 | SearXNG failed (network/5xx) |
 | 504 | deadline elapsed with no usable results |
+
+### Idempotent retries
+
+Send `Idempotency-Key` on any `POST` to make the request safe to retry — the
+reason agents end up with duplicate jobs and double charges:
+
+```bash
+curl -sS -X POST http://localhost:8080/research \
+  -H 'Content-Type: application/json' -H "Authorization: Bearer $KEY" \
+  -H 'Idempotency-Key: 6f1e0f2c-annual-report' \
+  -d '{"input":"What changed in AI infra in 2026?","model":"pro"}'
+```
+
+- the first call executes and its response is kept for `IDEMPOTENCY_TTL`
+  (default 24 h);
+- any later call with the same key **and the same API key** is answered from that
+  record with `X-Idempotent-Replay: true`; no second job is created and no second
+  credit is charged;
+- a `5xx` is never stored, so a retry after a transient failure can still succeed;
+- concurrent duplicates are serialised in-process, so two racing retries execute
+  once;
+- event streams and responses larger than 4 MiB are not replayed (that retry
+  executes normally);
+- keys must be 8–128 characters from `A-Za-z0-9._:-`; anything else is ignored and
+  reported as `X-Idempotent-Replay: ignored-invalid-key`.
+
+`IDEMPOTENCY_TTL=0` turns the feature off.
 
 ## Using existing Tavily clients
 
@@ -424,6 +512,9 @@ defaults. Highlights:
 | `REQUEST_DEADLINE` | `6s` | hard per-request budget |
 | `RATE_LIMIT_RPS` / `_BURST` | `10` / `20` | per-key token bucket; 0 disables |
 | `CREDIT_LIMIT` | `0` | all-time per-key credit cap; 0 = unlimited, 402 when exceeded |
+| `CREDIT_LIMIT_PERIOD` | `all` | quota window: `all` (lifetime) or `month` (calendar month, UTC) |
+| `CREDIT_LIMIT_MONTHLY` | `0` | cap used when `CREDIT_LIMIT_PERIOD=month` |
+| `IDEMPOTENCY_TTL` | `24h` | replay window for `Idempotency-Key`; 0 disables the feature |
 | `CACHE_TTL` | `15m` | search cache |
 | `EXTRACT_CACHE_TTL` | `24h` | page cache |
 | `NEGATIVE_CACHE_TTL` | `5m` | failed-page cache |
@@ -666,6 +757,15 @@ the job; `stream=true` returns SSE (`progress`, `source`, `delta`, `done`).
 Jobs live in Redis (`RESEARCH_RESULT_TTL`, default 24 h); if Redis is down the
 endpoint returns 503 while `/search` and `/extract` keep working.
 
+Both endpoints require a key, and a job is readable only by the key that created
+it — another key gets `404`, which does not confirm that the id exists. The SSE
+response clears the server's absolute write deadline for its own connection and
+sends a heartbeat comment every 15 s, so a stream survives a stage that outlasts
+`HTTP_WRITE_TIMEOUT` (30 s by default) while `RESEARCH_DEADLINE_MINI/PRO`
+(90 s / 300 s) still bound the work; a heartbeat that cannot be written cancels
+the job. Behind nginx, disable buffering and raise `proxy_read_timeout` for
+`/research`.
+
 ```bash
 KEY=$(grep '^API_KEY=' .env | cut -d= -f2)
 
@@ -711,7 +811,10 @@ LLM: `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`, `LLM_CONTEXT_TOKENS`,
 logs a warning at startup. Prompts live in `internal/research/prompts/*.tmpl`
 and wrap fetched text in `<untrusted>` blocks.
 
-**Measured on this host (Qwen3.8-27B-FP8, 2 workers).** mini: 17.5 s, 5,026-char
+**Production LLM now `nvidia/nemotron-3.5-lightning` with `LLM_THINKING=off`.**
+The Qwen measurements below are historical and kept for comparison.
+
+**Measured with Qwen3.8-27B-FP8, 2 workers (historical).** mini: 17.5 s, 5,026-char
 report, 1-5 sources depending on how many pages yield relevant notes; pro:
 44.9 s, 6,309 chars, 10 sources, 24 citations, 12 pages read; structured job:
 16.6 s, 16 sources, valid JSON. Every citation resolved to a fetched source.
@@ -753,12 +856,12 @@ Unknown fields are always ignored, never rejected.
 | Field / endpoint | Status | Notes |
 |---|---|---|
 | `search_depth` basic/advanced/fast/ultra-fast | supported | ultra-fast uses snippets only; fast skips tier 2 |
-| `max_results` 0-20 (default 10) | supported | 0 returns an empty list |
+| `max_results` 1-20 (default 10) | supported | `0` is a `400` (it used to return an empty list and poison the cache entry) |
 | `chunks_per_source` 1-3 | supported | 500/800-char chunk budgets, ` [...] ` joiner |
 | `topic` finance | approximated | maps to general/news engines (no finance-specific engine set) |
 | `time_range` d/w/m/y | supported | normalised to day/week/month/year |
 | `start_date`/`end_date` | accepted | validated; date filtering not applied |
-| `include_answer` | supported | LLM answer grounded in the returned sources; capped at 1.5 s, `answer:null` + `X-Answer-Status: unavailable` on timeout |
+| `include_answer` | supported | LLM answer grounded in the returned sources, generated once per cached query so a cache hit does not re-bill; capped at `LLM_ANSWER_TIMEOUT`, `answer:null` + `X-Answer-Status: unavailable` on timeout or without an LLM |
 | `include_raw_content` markdown/text | supported | text uses extracted plain text |
 | `include_images` | supported | per-result `<img>` URLs + top-level SearXNG image results |
 | `include_image_descriptions` | approximated | descriptions use the image result title / alt text |
@@ -771,7 +874,8 @@ Unknown fields are always ignored, never rejected.
 | `country` / `language` / `filter_by_language` | approximated | language names/codes and common countries map to SearXNG language; page-level language detection still not implemented (accepted only) |
 | `safe_search` | supported | forwarded as `safesearch=2` (ignored for fast/ultra-fast) |
 | `auto_parameters` | approximated | heuristic depth/topic/time_range, echoed in the response |
-| `include_usage` / `GET /usage` | approximated | Tavily credit emulation (search 1/2, extract per 5 URLs, map/crawl per 10 pages) |
+| `include_usage` / `GET /usage` | approximated | Tavily credit emulation (search 1/2, extract per 5 URLs, map/crawl per 10 pages); `/usage` also reports `?period=month` and `YYYY-MM` windows |
+| `Idempotency-Key` header | extension | replays the stored response for `IDEMPOTENCY_TTL`: no duplicate job, no double charge |
 | `/extract` query, chunks_per_source, timeout, favicon | supported | timeout is the request ceiling (1-60 s) |
 | `/map` | supported | concurrent BFS, robots.txt (conservative all-groups merge), sitemap seeding (incl. sitemap index), LLM instruction scoring with keyword fallback |
 | `/crawl` | approximated | BFS + extraction; same map caveats |
@@ -912,8 +1016,17 @@ and exits non-zero on any failed expectation.
 
 ## Observability
 
-- JSON logs via `log/slog` with `request_id`, route, status, bytes and duration.
-  API keys and page content are never logged.
+- JSON logs via `log/slog` with `request_id`, the **matched route** (`POST /search`),
+  method, status, `outcome` (`ok` / `client_error` / `server_error` / `panic`),
+  bytes and duration. API keys and page content are never logged.
+- Every failed request adds one line with the same `request_id`, the wrapped cause
+  and the client-facing message. Levels: 5xx `ERROR`, other 4xx `INFO`, and
+  401/404/429 `DEBUG` so scanners and bots do not drown the log.
+- A recovered panic records its stack trace with the request id instead of only
+  the panic value.
+- `X-Request-ID` is honoured when the caller supplies one (validated: 8–128 chars
+  of `A-Za-z0-9._:-`), otherwise a UUIDv4 is generated; the same id appears in the
+  body of an error response.
 - `X-Timing: cache=0;search=312;tier1=840;tier2=0;rerank=95;total=1250`
   (milliseconds, accumulated per stage).
 - `/metrics` (Prometheus) and `/debug/pprof/` listen on `METRICS_ADDR` /
@@ -934,7 +1047,16 @@ Metrics worth alerting on: `tavilyd_http_request_duration_seconds`,
   ranges blocked; every redirect re-validated and capped at `MAX_REDIRECTS`;
   browser main-frame navigations re-checked through the same guard.
 - **Auth**: constant-time comparison over SHA-256 digests of the configured keys.
-- **Rate limiting**: per-key token bucket, `429` with `Retry-After`.
+- **Rate limiting**: token bucket per **verified** key. A missing, invalid or
+  rotated `Authorization` header falls back to one bucket per peer address, so a
+  client cannot mint fresh quota by inventing keys; buckets are pruned on a
+  schedule rather than on every call. `429` carries `Retry-After`.
+- **Research access**: `GET /research/{id}` requires a key and answers `404` for a
+  job owned by another key. A job stored before identities existed
+  (`key: "anonymous"`) stays readable, so a deploy cannot lock users out of their
+  own reports.
+- **Idempotency**: `Idempotency-Key` replay prevents duplicate jobs and double
+  charges; keys are scoped per caller and never stored in clear text.
 - **Circuit breakers** around SearXNG, TEI and the browser: fast-fail and degrade
   (snippets, BM25, tier-1 only) instead of queueing.
 - **Panic recovery**, request IDs, per-request contexts everywhere, bounded
@@ -1021,7 +1143,7 @@ Other documented assumptions:
 ```
 cmd/server/main.go            composition root: config, deps, h2c server, shutdown
 internal/api/                 handlers, schemas, middleware, health, router, errors,
-                              Exa-compatible /exa/* facade
+                              idempotent replay, Exa-compatible /exa/* facade
 internal/search/              SearXNG client, canonical URLs, filtering, dedupe
 internal/extract/             uTLS HTTP fetcher, chromedp pool, readability→Markdown
 internal/rerank/              chunker, TEI client, BM25 fallback, scorer
@@ -1030,6 +1152,7 @@ internal/security/            SSRF guard, constant-time auth, rate limiter
 internal/observability/       slog, Prometheus, OTel, per-stage timings
 searxng/settings.yml          SearXNG config (JSON API, limiter off)
 reranker-gpu/                  FastAPI + torch GPU reranker (TEI-compatible /rerank)
+scripts/release.sh            cross-platform release archives + checksums
 scripts/bench.sh               benchmark harness (30 queries x 3 modes)
 scripts/drills.sh              dependency-stop drills, exits non-zero on failure
 bench/                         raw + summary benchmark output

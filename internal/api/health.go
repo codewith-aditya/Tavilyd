@@ -107,7 +107,6 @@ func (s *Server) HandleHealth(w http.ResponseWriter, r *http.Request) {
 		core = make(map[string]depStatus, len(coreChecks))
 	)
 	for name, fn := range coreChecks {
-		name, fn := name, fn
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -139,10 +138,15 @@ func (s *Server) HandleHealth(w http.ResponseWriter, r *http.Request) {
 	var optionalDegraded []string
 
 	if s.llmProbe != nil {
-		status, detail, checked := s.llmProbe.snapshot()
+		status, _, checked := s.llmProbe.snapshot()
+		// Never expose the upstream URL or provider error text on /health.
+		detail := "probe cached"
+		if status == "degraded" {
+			detail = "LLM probe failed after consecutive attempts"
+		}
 		st := depStatus{Status: status, Detail: detail}
-		if !checked.IsZero() {
-			st.Detail = trimDetail(detail, "probe cached")
+		if checked.IsZero() {
+			st.Detail = "probe pending"
 		}
 		optional["llm"] = st
 		if s.metrics != nil {
@@ -202,13 +206,6 @@ func (s *Server) HandleHealth(w http.ResponseWriter, r *http.Request) {
 		resp.Proxy = &proxyStatus{Mode: snap.Mode, Total: snap.Total, Healthy: snap.Healthy, Degraded: snap.Degraded, LastProbe: snap.LastProbe}
 	}
 	writeJSON(w, http.StatusOK, resp)
-}
-
-func trimDetail(detail, fallback string) string {
-	if detail == "" {
-		return fallback
-	}
-	return detail
 }
 
 // proxyHealth reports pool health without exposing endpoints or credentials.

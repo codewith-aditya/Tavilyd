@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/astralabs/tavilyd/internal/usage"
 )
@@ -13,17 +14,24 @@ import (
 // cache outage must not take the API down. On rejection it writes a 402 with
 // the same error envelope as the rest of the API plus X-Credits-* headers.
 func (s *Server) enforceQuota(ctx context.Context, w http.ResponseWriter, r *http.Request, cost int64) bool {
-	if s == nil || s.cfg == nil || s.cfg.CreditLimit <= 0 || s.usage == nil {
+	if s == nil || s.cfg == nil || s.usage == nil {
 		return true
 	}
-	snap, err := s.usage.Snapshot(ctx, APIKeyFromContext(ctx))
+	period, limit := s.quotaWindow()
+	if limit <= 0 {
+		return true
+	}
+	label, labelErr := usage.PeriodLabel(period, time.Now().UTC())
+	if labelErr != nil {
+		label = usage.PeriodAll
+	}
+	snap, err := s.usage.SnapshotPeriod(ctx, APIKeyFromContext(ctx), label)
 	if err != nil {
 		if s.log != nil {
 			s.log.Warn("quota check failed; allowing request", "error", err)
 		}
 		return true
 	}
-	limit := int64(s.cfg.CreditLimit)
 	remaining := limit - snap.Credits
 	if remaining < 0 {
 		remaining = 0
@@ -37,4 +45,14 @@ func (s *Server) enforceQuota(ctx context.Context, w http.ResponseWriter, r *htt
 		return false
 	}
 	return true
+}
+
+// quotaWindow reports which bucket the quota is measured over and its cap.
+func (s *Server) quotaWindow() (period string, limit int64) {
+	switch s.cfg.CreditLimitPeriod {
+	case "month", "monthly":
+		return usage.PeriodMonth, int64(s.cfg.CreditLimitMonthly)
+	default:
+		return usage.PeriodAll, int64(s.cfg.CreditLimit)
+	}
 }

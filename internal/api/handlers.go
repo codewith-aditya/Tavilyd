@@ -107,10 +107,34 @@ func NewServer(d Deps) *Server {
 // response_time and request_id stay per-request).
 type searchPayload struct {
 	Query       string             `json:"query"`
+	Answer      string             `json:"answer,omitempty"`
 	Results     []SearchResult     `json:"results"`
 	Images      []any              `json:"images,omitempty"`
 	Diagnostics *SearchDiagnostics `json:"diagnostics,omitempty"`
 	Partial     bool               `json:"partial"`
+}
+
+// cachedSearch produces the payload that gets cached. The answer is generated
+// here, not after the cache lookup, so a cache hit never pays for a second LLM
+// call: a repeated query costs the same as any other cached hit.
+func (s *Server) cachedSearch(ctx context.Context, v *ValidatedSearch, timings *observability.Timings) (*searchPayload, bool, error) {
+	payload, cacheable, err := s.runSearch(ctx, v, timings)
+	if err != nil || payload == nil {
+		return payload, cacheable, err
+	}
+	if !bool(v.IncludeAnswer) || len(payload.Results) == 0 {
+		return payload, cacheable, nil
+	}
+	answer, tokens, ok := s.generateAnswer(ctx, v.Query, payload.Results)
+	if !ok {
+		return payload, cacheable, nil
+	}
+	payload.Answer = answer
+	// Only record the tokens on generation: a cache hit must not be billed twice.
+	if tokens > 0 {
+		s.recordUsage(ctx, usage.Delta{TokensOut: int64(tokens)})
+	}
+	return payload, cacheable, nil
 }
 
 // HandleSearch implements POST /search.
@@ -150,6 +174,9 @@ func (s *Server) HandleSearch(w http.ResponseWriter, r *http.Request) {
 		ChunksPerSource: v.ChunksPerSource, RawText: v.IncludeRawContent.Text,
 		IncludeDomainsMode: v.IncludeDomainsMode, ExactMatch: v.ExactMatch,
 		StartDate: v.StartDate, EndDate: v.EndDate, MaxAgeHours: v.MaxAgeHours,
+		IncludeFavicon: v.IncludeFavicon, IncludePublishedDate: v.IncludePublishedDate,
+		FilterByPublishedDate: v.FilterByPublishedDate, Country: v.Country, Language: v.Language,
+		FilterByLanguage: v.FilterByLanguage, SafeSearch: v.SafeSearch,
 		CacheVersion: s.cfg.CacheVersion,
 	}.Key()
 	if v.MaxAgeHours != nil {
@@ -168,7 +195,7 @@ func (s *Server) HandleSearch(w http.ResponseWriter, r *http.Request) {
 		fromCache bool
 	)
 	if nocache {
-		p, cacheable, perr := s.runSearch(ctx, v, timings)
+		p, cacheable, perr := s.cachedSearch(ctx, v, timings)
 		if perr == nil {
 			raw, perr = json.Marshal(p)
 		}
@@ -176,7 +203,7 @@ func (s *Server) HandleSearch(w http.ResponseWriter, r *http.Request) {
 		err = perr
 	} else {
 		raw, fromCache, err = s.cache.DoWith(ctx, key, s.cfg.CacheTTL, func(ctx context.Context) ([]byte, bool, error) {
-			p, cacheable, perr := s.runSearch(ctx, v, timings)
+			p, cacheable, perr := s.cachedSearch(ctx, v, timings)
 			if perr != nil {
 				return nil, false, perr
 			}
@@ -223,6 +250,10 @@ func (s *Server) HandleSearch(w http.ResponseWriter, r *http.Request) {
 		Query: payload.Query, Answer: nil, Images: images, Results: payload.Results,
 		ResponseTime: seconds(start), RequestID: RequestID(r.Context()), Diagnostics: payload.Diagnostics,
 	}
+	if payload.Answer != "" {
+		answer := payload.Answer
+		resp.Answer = &answer
+	}
 	if len(resp.Results) == 0 {
 		resp.Results = []SearchResult{}
 	}
@@ -243,12 +274,10 @@ func (s *Server) HandleSearch(w http.ResponseWriter, r *http.Request) {
 	if v.AutoParameters {
 		resp.AutoParameters = autoParameters(v)
 	}
-	if bool(v.IncludeAnswer) {
-		if ans, ok := s.generateAnswer(r.Context(), v.Query, resp.Results); ok {
-			resp.Answer = &ans
-		} else {
-			w.Header().Set("X-Answer-Status", "unavailable")
-		}
+	// The answer came from the cached payload; when it is missing, say so rather
+	// than silently returning null for a parameter the caller asked for.
+	if bool(v.IncludeAnswer) && resp.Answer == nil {
+		w.Header().Set("X-Answer-Status", "unavailable")
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -494,9 +523,7 @@ func (s *Server) runSearch(ctx context.Context, v *ValidatedSearch, t *observabi
 		initial = initial[:v.MaxResults+2]
 	}
 	var extractStats extract.ExtractStats
-	docs := []extract.Document{}
-	docs, extractStats = s.extractor.ExtractManyWithStats(ctx, initial, extractDepth, v.MaxResults, t, v.IncludeImages)
-	_ = docs
+	docs, extractStats := s.extractor.ExtractManyWithStats(ctx, initial, extractDepth, v.MaxResults, t, v.IncludeImages)
 	partial := ctx.Err() != nil
 	if len(docs) == 0 {
 		if partial {
@@ -1026,9 +1053,9 @@ func (s *Server) recordUsage(ctx context.Context, d usage.Delta) {
 
 // generateAnswer asks the configured LLM for a short answer grounded in the
 // retrieved snippets. It never fails the search.
-func (s *Server) generateAnswer(ctx context.Context, query string, results []SearchResult) (string, bool) {
+func (s *Server) generateAnswer(ctx context.Context, query string, results []SearchResult) (string, int, bool) {
 	if s.llm == nil || len(results) == 0 {
-		return "", false
+		return "", 0, false
 	}
 	var b strings.Builder
 	for i, r := range results {
@@ -1041,11 +1068,11 @@ func (s *Server) generateAnswer(ctx context.Context, query string, results []Sea
 	cctx, cancel := context.WithTimeout(ctx, s.cfg.LLMAnswerTimeout)
 	defer cancel()
 	noThink := false
-	ans, _, err := s.llm.Chat(cctx, msgs, llm.Options{Thinking: &noThink, Temperature: 0.2, MaxTokens: 300})
+	ans, tokens, err := s.llm.Chat(cctx, msgs, llm.Options{Thinking: &noThink, Temperature: 0.2, MaxTokens: 300})
 	if err != nil || strings.TrimSpace(ans) == "" {
-		return "", false
+		return "", 0, false
 	}
-	return ans, true
+	return strings.TrimSpace(ans), tokens, true
 }
 
 // autoParameters applies simple heuristics and reports the chosen values.
@@ -1170,7 +1197,6 @@ func (s *Server) HandleExtract(w http.ResponseWriter, r *http.Request) {
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(max(1, s.cfg.FetchConcurrency))
 	for i, u := range v.URLs {
-		i, u := i, u
 		g.Go(func() error {
 			pageStart := time.Now()
 			art, tier, ferr := s.extractor.FetchPage(gctx, u, v.ExtractDepth, v.IncludeImages)

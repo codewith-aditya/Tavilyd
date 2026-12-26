@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -133,7 +134,7 @@ func (s *Server) HandleResearchCreate(w http.ResponseWriter, r *http.Request) {
 	ch, unsub, err := s.research.Create(r.Context(), job)
 	if err != nil {
 		status := http.StatusServiceUnavailable
-		if err == research.ErrBusy {
+		if errors.Is(err, research.ErrBusy) {
 			status = http.StatusTooManyRequests
 		}
 		writeError(w, r, Errorf(status, "%s", research.JobErrorText(err)))
@@ -163,6 +164,17 @@ func (s *Server) HandleResearchCreate(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
+
+	// http.Server.WriteTimeout is an absolute deadline for the whole response,
+	// but a research stream legitimately lives for minutes: HTTP_WRITE_TIMEOUT
+	// (30s by default) used to truncate every stream mid-flight. Clear the write
+	// deadline for this connection and rely on the request context plus the
+	// heartbeats below to notice a peer that went away.
+	if err := http.NewResponseController(w).SetWriteDeadline(time.Time{}); err != nil && s.log != nil {
+		s.log.Debug("stream write deadline could not be adjusted",
+			"error", err, "request_id", RequestID(r.Context()))
+	}
+
 	w.WriteHeader(http.StatusOK)
 	flusher.Flush()
 
@@ -174,7 +186,12 @@ func (s *Server) HandleResearchCreate(w http.ResponseWriter, r *http.Request) {
 			s.research.Cancel(job.ID)
 			return
 		case <-heartbeat.C:
-			_, _ = w.Write([]byte(": ping\n\n"))
+			// A heartbeat that cannot be written means the peer is gone: stop the
+			// job instead of spinning until the next event arrives.
+			if _, err := w.Write([]byte(": ping\n\n")); err != nil {
+				s.research.Cancel(job.ID)
+				return
+			}
 			flusher.Flush()
 		case ev, ok := <-ch:
 			if !ok {
@@ -195,6 +212,13 @@ func (s *Server) HandleResearchCreate(w http.ResponseWriter, r *http.Request) {
 
 // HandleResearchGet implements GET /research/{request_id}.
 func (s *Server) HandleResearchGet(w http.ResponseWriter, r *http.Request) {
+	// Reading a report needs the same credential as creating one; authenticate
+	// before anything else so an unauthenticated caller learns nothing about the
+	// deployment's configuration.
+	if err := s.authenticate(r, ""); err != nil {
+		writeError(w, r, err)
+		return
+	}
 	if s.research == nil {
 		writeError(w, r, Errorf(http.StatusServiceUnavailable, "research is not configured"))
 		return
@@ -206,11 +230,22 @@ func (s *Server) HandleResearchGet(w http.ResponseWriter, r *http.Request) {
 	}
 	job, err := s.research.Get(r.Context(), id)
 	if err != nil {
-		if err == research.ErrNotFound {
+		if errors.Is(err, research.ErrNotFound) {
 			writeError(w, r, Errorf(http.StatusNotFound, "Research task not found"))
 			return
 		}
 		writeError(w, r, Errorf(http.StatusServiceUnavailable, "research storage unavailable"))
+		return
+	}
+	if job == nil {
+		writeError(w, r, Errorf(http.StatusNotFound, "Research task not found"))
+		return
+	}
+	// A job belongs to the key that created it. Jobs written before identities
+	// were tracked carry the shared "anonymous" marker and stay readable; 404
+	// rather than 403 avoids confirming that an id exists.
+	if owner := strings.TrimSpace(job.Key); owner != "" && owner != "anonymous" && owner != APIKeyFromContext(r.Context()) {
+		writeError(w, r, Errorf(http.StatusNotFound, "Research task not found"))
 		return
 	}
 	resp := map[string]any{
@@ -223,7 +258,7 @@ func (s *Server) HandleResearchGet(w http.ResponseWriter, r *http.Request) {
 	switch job.Status {
 	case research.StatusCompleted:
 		if len(job.ContentJSON) > 0 {
-			resp["content"] = json.RawMessage(job.ContentJSON)
+			resp["content"] = job.ContentJSON
 		} else {
 			resp["content"] = job.Content
 		}

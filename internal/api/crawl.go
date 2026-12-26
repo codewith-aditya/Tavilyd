@@ -74,7 +74,7 @@ type CrawlResponse struct {
 func normalizeStartURL(raw string) (string, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		return "", fmt.Errorf("No starting url provided")
+		return "", fmt.Errorf("No starting url provided") //nolint:staticcheck // Tavily-compatible message
 	}
 	if !strings.Contains(raw, "://") {
 		raw = "https://" + raw
@@ -198,7 +198,6 @@ func (s *Server) walk(ctx context.Context, base string, o *crawlOptions, perPage
 		sem := make(chan struct{}, 4)
 		done := make(chan int, len(batch))
 		for i, item := range batch {
-			i, item := i, item
 			sem <- struct{}{}
 			go func() {
 				defer func() { <-sem; done <- i }()

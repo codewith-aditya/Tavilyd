@@ -260,7 +260,10 @@ func TestCleanLatency(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	limit := 10 * time.Millisecond
+	// 10ms is the target, but this is a wall-clock assertion on shared hardware:
+	// a strict limit turns every busy CI runner red. Guard against order-of-
+	// magnitude regressions instead; the benchmark carries the real budget.
+	limit := 40 * time.Millisecond
 	if raceDetector {
 		limit = 150 * time.Millisecond
 	}

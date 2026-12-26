@@ -9,12 +9,14 @@ import (
 
 // RateLimiter applies an independent token bucket per API key.
 type RateLimiter struct {
-	mu      sync.Mutex
-	limit   rate.Limit
-	burst   int
-	ttl     time.Duration
-	now     func() time.Time
-	buckets map[string]*bucket
+	mu         sync.Mutex
+	limit      rate.Limit
+	burst      int
+	ttl        time.Duration
+	pruneEvery time.Duration
+	lastPrune  time.Time
+	now        func() time.Time
+	buckets    map[string]*bucket
 }
 
 type bucket struct {
@@ -25,12 +27,17 @@ type bucket struct {
 // NewRateLimiter builds a limiter; rps <= 0 disables limiting (Allow always
 // returns true). ttl controls how long idle buckets are retained.
 func NewRateLimiter(rps float64, burst int, ttl time.Duration) *RateLimiter {
+	every := ttl / 2
+	if every < 5*time.Second {
+		every = 5 * time.Second
+	}
 	return &RateLimiter{
-		limit:   rate.Limit(rps),
-		burst:   burst,
-		ttl:     ttl,
-		now:     time.Now,
-		buckets: make(map[string]*bucket),
+		limit:      rate.Limit(rps),
+		burst:      burst,
+		ttl:        ttl,
+		pruneEvery: every,
+		now:        time.Now,
+		buckets:    make(map[string]*bucket),
 	}
 }
 
@@ -50,7 +57,12 @@ func (r *RateLimiter) Allow(key string) (bool, time.Duration) {
 		r.buckets[key] = b
 	}
 	b.lastSeen = now
-	r.pruneLocked(now)
+	// Pruning scans every bucket; doing it per request made Allow O(n) on a path
+	// that is supposed to be cheap.
+	if r.ttl > 0 && (r.lastPrune.IsZero() || now.Sub(r.lastPrune) >= r.pruneEvery) {
+		r.pruneLocked(now)
+		r.lastPrune = now
+	}
 	r.mu.Unlock()
 
 	if b.limiter.AllowN(now, 1) {

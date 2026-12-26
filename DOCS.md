@@ -82,7 +82,9 @@ Default per key:
 
 The bucket refills continuously; a short burst up to 20 is allowed. Exceeding
 it returns `429 Too Many Requests` with `Retry-After` (seconds). Limits are
-per key, not global: two keys get two independent buckets. Raise
+per **verified** key, not global: two valid keys get two independent buckets.
+A missing, invalid or rotated `Authorization` header is bucketed per peer
+address instead, so inventing keys does not create fresh quota. Raise
 `RATE_LIMIT_RPS`/`RATE_LIMIT_BURST` in `.env` and restart to change them.
 
 ### Credits
@@ -106,14 +108,22 @@ queues/jobs have their own per-key job cap (`RESEARCH_MAX_JOBS_PER_KEY`).
 
 ### Credit quota
 
-`CREDIT_LIMIT` is an all-time per-key cap; `0` (default) means unlimited.
+`CREDIT_LIMIT` is the lifetime per-key cap; `0` (default) means unlimited.
 
 ```bash
 CREDIT_LIMIT=1000
 ```
 
+Billing periods are opt-in and need no cron job, because the monthly bucket is a
+separate Redis hash that simply starts empty on the first of the month:
+
+```bash
+CREDIT_LIMIT_PERIOD=month   # all (default) | month
+CREDIT_LIMIT_MONTHLY=200    # cap used while the window is monthly
+```
+
 A request that would cross the cap is rejected **before** search/extract work
-with `432` (plan-limit semantics) and:
+with `402 Payment Required` and:
 
 ```
 X-Credits-Limit: 1000
@@ -121,7 +131,7 @@ X-Credits-Used: 998
 X-Credits-Remaining: 2
 ```
 
-`429` is only for the per-second rate limit; `432` is for exhausted credits.
+`429` is only for the per-second rate limit; `402` is for exhausted credits.
 If Redis is unavailable the quota check fails open, so a cache outage cannot
 take the API down.
 
@@ -135,6 +145,19 @@ Returns `requests`, `searches`, `extracts`, `maps`, `crawls`, `research`,
 `credits`, `tokens_in`, `tokens_out`, `last_used`, `rate_limit` and (when a
 limit is configured) `credit_limit` / `credits_remaining`. Token counts are a
 4-characters-per-token estimate for accounting, not tokenizer-exact.
+
+Add a period to read a billing window instead of the lifetime total:
+
+| Query | Window |
+|---|---|
+| `?period=all` (or none) | lifetime counters |
+| `?period=month` | current calendar month, UTC |
+| `?period=2026-11` | one explicit month |
+
+Monthly responses also carry `period_start`, `period_end`, `quota_period` and
+`quota_period_label`, so a client can tell which window `credit_limit` and
+`credits_remaining` describe. Counters are written to both buckets in the same
+Redis pipeline. An unknown selector is a `400`, never a silent fallback.
 
 ## `/search`
 
@@ -160,11 +183,11 @@ Key fields:
 |---|---|
 | `query` | required string |
 | `search_depth` | `basic` (default), `advanced`, `fast`, `ultra-fast` |
-| `max_results` | 0–20, default 10 |
+| `max_results` | 1–20, default 10 (`0` is a 400 — it used to return an empty list and poison the cache) |
 | `topic` | `general`, `news`, `finance` |
 | `time_range` | `day|week|month|year`, `d|w|m|y` |
 | `include_domains` / `exclude_domains` | up to 300 / 150 |
-| `include_answer` | bool or `basic`/`advanced`; 1.5 s cap, `null` on timeout |
+| `include_answer` | bool or `basic`/`advanced`; answer generated once per cached query, `LLM_ANSWER_TIMEOUT` cap, `null` + `X-Answer-Status: unavailable` when unavailable |
 | `include_raw_content` | bool or `markdown`/`text` |
 | `include_images` | supported; per-result `<img>` URLs plus top-level image results |
 | `chunks_per_source` | 1–3, default 3 |
@@ -184,8 +207,10 @@ Response shape:
 }
 ```
 
-Errors use the Tavily envelope: `{"detail": {"error": "..."}}` with `401`,
-`422`, `429`, `502` or `504`. Unknown request fields are ignored.
+Errors use the Tavily envelope `{"detail": {"error": "...", "request_id": "..."}}`
+with `400`, `401`, `402`, `422`, `429`, `502` or `504`. The `request_id` is the
+same value as the `X-Request-ID` header and the one in the server log, so a
+client can quote it. Unknown request fields are ignored.
 
 ## Exa-compatible facade
 
@@ -247,6 +272,44 @@ Create returns `202` (job id) when queued; poll `GET /research/{id}` until 200.
 Progress is available as SSE with `text/event-stream`. Requires `LLM_BASE_URL`
 and `RESEARCH_ENABLED`; results are stored in Redis for 24 h.
 
+Both calls need a key, and a job is readable only by the key that created it —
+any other key gets `404` so an id cannot be probed. Streams clear the server's
+absolute write deadline for their own connection and heartbeat every 15 s, which
+is what lets a 90–300 s research run finish over a 30 s `HTTP_WRITE_TIMEOUT`;
+if the heartbeat write fails the job is cancelled. Behind nginx, set
+`proxy_buffering off` and `proxy_read_timeout 600s` for `/research` or the proxy
+will buffer or cut the stream.
+
+## Idempotent retries
+
+Any `POST` accepts an `Idempotency-Key` header. The first call executes and its
+response is stored for `IDEMPOTENCY_TTL` (default `24h`); every later call with
+the same key and the same API key is answered from that record, marked with
+`X-Idempotent-Replay: true`.
+
+```bash
+curl -sS -X POST http://localhost:8080/research \
+  -H 'Content-Type: application/json' -H "Authorization: Bearer $KEY" \
+  -H 'Idempotency-Key: 6f1e0f2c-annual-report' \
+  -d '{"input":"What changed in AI infra in 2026?","model":"pro"}'
+```
+
+What is guaranteed:
+
+| Case | Behaviour |
+|---|---|
+| retry with the same key | stored response replayed; handler never runs again |
+| two concurrent retries | serialised in-process, executed once |
+| first attempt returned 5xx | **not** stored, so the retry can succeed |
+| event stream (`stream: true`) | not replayed; the retry executes normally |
+| response body above 4 MiB | not stored; the retry executes normally |
+| same key from a different API key | independent record (keys are per caller) |
+| key shorter than 8 or outside `A-Za-z0-9._:-` | ignored, flagged with `X-Idempotent-Replay: ignored-invalid-key` |
+| `IDEMPOTENCY_TTL=0` | feature disabled |
+
+Keys are hashed before they reach Redis, so the store never contains the client's
+string in clear text.
+
 ## Usage and credits
 
 `GET /usage` returns per-key counters/credits. Counters increment for every
@@ -272,6 +335,37 @@ that would cross it is rejected **before** search/extract work with `402 Payment
 Required` and `X-Credits-Limit`, `X-Credits-Used`, `X-Credits-Remaining`
 headers. `429` remains the per-second rate limit. The check fails open if Redis
 is unavailable so a cache outage cannot take the API down.
+
+## Debugging a request
+
+Every response carries `X-Request-ID`; error bodies repeat it next to
+`detail.error`. That one value is the join key for everything the server wrote
+about the request:
+
+```bash
+grep '"request_id":"7d1f0c4e-9c1a-4f2b-8c33-2b0f5d9d1f7a"' /var/log/tavilyd.log
+```
+
+You will see the access line and, for a failure, one detail line:
+
+```json
+{"level":"ERROR","msg":"request failed","request_id":"7d1f…","route":"POST /search",
+ "path":"/search","method":"POST","status":502,"outcome":"server_error",
+ "message":"Upstream search service unavailable","error":"502: …","cause":"…"}
+```
+
+Useful greps:
+
+| Goal | Filter |
+|---|---|
+| incidents only | `"outcome":"server_error"` |
+| caller mistakes | `"outcome":"client_error"` |
+| crashed handlers | `"msg":"panic recovered"` (carries a `stack`) |
+| dependency retries | `"msg":"searxng transient failure, retrying"` |
+
+Levels are deliberate: 5xx logs at `ERROR`, other 4xx at `INFO`, and 401/404/429
+at `DEBUG` so scanners do not drown the log. `LOG_LEVEL=debug` also adds the
+file:line source of every line.
 
 ## Health model
 

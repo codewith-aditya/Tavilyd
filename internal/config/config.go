@@ -78,11 +78,15 @@ type Config struct {
 	BrowserBreaker       BreakerConfig
 
 	// Reranking
-	TEIURL            string
-	TEITimeout        time.Duration
-	TEIMaxBatch       int
-	TEIParallelism    int
-	TEIModel          string
+	TEIURL         string
+	TEITimeout     time.Duration
+	TEIMaxBatch    int
+	TEIParallelism int
+	TEIModel       string
+	// IdempotencyTTL is how long a completed POST response is kept for replay
+	// when the caller sends an Idempotency-Key. 0 disables the feature.
+	IdempotencyTTL time.Duration
+
 	ChunkTokens       int
 	ChunkOverlap      int
 	MaxChunksPerPage  int
@@ -107,12 +111,19 @@ type Config struct {
 	ProxyTLSInsecure      bool
 
 	// Limits / security
-	RateLimitRPS    float64
-	RateLimitBurst  int
-	CreditLimit     int
-	AllowPrivateIPs bool
-	SSRFAllowlist   []string
-	MaxRedirects    int
+	RateLimitRPS   float64
+	RateLimitBurst int
+	CreditLimit    int
+	// CreditLimitPeriod selects which bucket the quota is measured over:
+	// "all" (lifetime, default) or "month" (calendar month, UTC). The monthly
+	// bucket resets by construction, so no cron job is involved.
+	CreditLimitPeriod string
+	// CreditLimitMonthly is the cap used when CreditLimitPeriod == "month".
+	// 0 disables the quota in that mode.
+	CreditLimitMonthly int
+	AllowPrivateIPs    bool
+	SSRFAllowlist      []string
+	MaxRedirects       int
 
 	// LLM backend (research)
 	LLMBaseURL         string
@@ -236,6 +247,7 @@ func LoadFrom(getenv func(string) string) (*Config, error) {
 		TEIMaxBatch:       p.int("TEI_MAX_BATCH", 32),
 		TEIParallelism:    p.int("TEI_PARALLELISM", 4),
 		TEIModel:          p.str("TEI_MODEL", "BAAI/bge-reranker-v2-m3"),
+		IdempotencyTTL:    p.dur("IDEMPOTENCY_TTL", 24*time.Hour),
 		ChunkTokens:       p.int("CHUNK_TOKENS", 350),
 		ChunkOverlap:      p.int("CHUNK_OVERLAP", 50),
 		MaxChunksPerPage:  p.int("MAX_CHUNKS_PER_PAGE", 24),
@@ -262,12 +274,14 @@ func LoadFrom(getenv func(string) string) (*Config, error) {
 		ProxySearXNG:          p.onoff("PROXY_SEARXNG", false),
 		ProxyTLSInsecure:      p.boolean("PROXY_TLS_INSECURE", false),
 
-		RateLimitRPS:    p.float("RATE_LIMIT_RPS", 10),
-		RateLimitBurst:  p.int("RATE_LIMIT_BURST", 20),
-		CreditLimit:     p.int("CREDIT_LIMIT", 0),
-		AllowPrivateIPs: p.boolean("ALLOW_PRIVATE_IPS", false),
-		SSRFAllowlist:   p.list("SSRF_ALLOWLIST", nil),
-		MaxRedirects:    p.int("MAX_REDIRECTS", 5),
+		RateLimitRPS:       p.float("RATE_LIMIT_RPS", 10),
+		RateLimitBurst:     p.int("RATE_LIMIT_BURST", 20),
+		CreditLimit:        p.int("CREDIT_LIMIT", 0),
+		CreditLimitPeriod:  strings.ToLower(p.str("CREDIT_LIMIT_PERIOD", "all")),
+		CreditLimitMonthly: p.int("CREDIT_LIMIT_MONTHLY", 0),
+		AllowPrivateIPs:    p.boolean("ALLOW_PRIVATE_IPS", false),
+		SSRFAllowlist:      p.list("SSRF_ALLOWLIST", nil),
+		MaxRedirects:       p.int("MAX_REDIRECTS", 5),
 
 		LLMBaseURL:         llmBase,
 		LLMAPIKey:          p.str("LLM_API_KEY", ""),
@@ -320,6 +334,21 @@ func (c *Config) validate(p *parser) {
 		p.fail("HTTP_ADDR must not be empty")
 	} else if _, _, err := net.SplitHostPort(c.Addr); err != nil {
 		p.fail("HTTP_ADDR must be host:port: %v", err)
+	}
+	switch c.CreditLimitPeriod {
+	case "", "all", "lifetime":
+	case "month", "monthly":
+	default:
+		p.fail("CREDIT_LIMIT_PERIOD must be one of: all, month")
+	}
+	if c.CreditLimit < 0 {
+		p.fail("CREDIT_LIMIT must be >= 0; 0 disables the quota")
+	}
+	if c.CreditLimitMonthly < 0 {
+		p.fail("CREDIT_LIMIT_MONTHLY must be >= 0")
+	}
+	if c.CreditLimitPeriod == "month" && c.CreditLimitMonthly <= 0 {
+		p.fail("CREDIT_LIMIT_PERIOD=month needs CREDIT_LIMIT_MONTHLY > 0")
 	}
 	if c.MaxBodyBytes <= 0 {
 		p.fail("HTTP_MAX_BODY_BYTES must be > 0")
@@ -409,6 +438,9 @@ func (c *Config) validate(p *parser) {
 	}
 	if c.TEIParallelism < 1 || c.TEIParallelism > 64 {
 		p.fail("TEI_PARALLELISM must be within [1,64]")
+	}
+	if c.IdempotencyTTL < 0 || c.IdempotencyTTL > 30*24*time.Hour {
+		p.fail("IDEMPOTENCY_TTL must be within [0,720h]; 0 disables idempotent replay")
 	}
 	if c.ChunkTokens < 50 || c.ChunkTokens > 4096 {
 		p.fail("CHUNK_TOKENS must be within [50,4096]")

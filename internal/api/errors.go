@@ -36,7 +36,8 @@ var (
 
 type errorBody struct {
 	Detail struct {
-		Error string `json:"error"`
+		Error     string `json:"error"`
+		RequestID string `json:"request_id,omitempty"`
 	} `json:"detail"`
 }
 
@@ -61,15 +62,46 @@ func writeError(w http.ResponseWriter, r *http.Request, err error) {
 	}
 	var body errorBody
 	body.Detail.Error = msg
+	// The id is echoed in the body as well as the header: a customer pasting
+	// "500" into a ticket usually has the body, not the headers.
+	body.Detail.RequestID = RequestID(r.Context())
 	if status == http.StatusTooManyRequests {
 		if ra := w.Header().Get("Retry-After"); ra == "" {
 			w.Header().Set("Retry-After", "1")
 		}
 	}
-	if status >= 500 {
-		observability.FromContext(r.Context()).Error("request failed", "status", status, "error", err)
-	}
+	logRequestFailure(r, status, msg, err)
 	writeJSON(w, status, body)
+}
+
+// logRequestFailure emits exactly one structured line per failed request, so a
+// report of "request <id> returned 400/500" is a single grep hit carrying the
+// route, the message and the wrapped cause.
+//
+// Levels: 5xx is an incident (Error), other 4xx is a caller mistake worth having
+// (Info), 401/404/429 are what bots produce all day (Debug).
+func logRequestFailure(r *http.Request, status int, msg string, err error) {
+	log := observability.FromContext(r.Context())
+	attrs := []any{
+		"route", r.Pattern,
+		"status", status,
+		"outcome", outcomeOf(status),
+		"message", msg,
+	}
+	if err != nil {
+		attrs = append(attrs, "error", err.Error())
+	}
+	if cause := errors.Unwrap(err); cause != nil {
+		attrs = append(attrs, "cause", cause.Error())
+	}
+	switch {
+	case status >= 500:
+		log.Error("request failed", attrs...)
+	case status == http.StatusUnauthorized || status == http.StatusNotFound || status == http.StatusTooManyRequests:
+		log.Debug("request rejected", attrs...)
+	default:
+		log.Info("request failed", attrs...)
+	}
 }
 
 // decodeJSON reads a size-limited JSON body with unknown fields ignored.

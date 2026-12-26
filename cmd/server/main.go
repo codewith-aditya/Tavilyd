@@ -18,7 +18,11 @@ import (
 	"syscall"
 	"time"
 
+	// Both are deprecated in favour of http.Server.Protocols; migrating changes how
+	// cleartext HTTP/2 is negotiated and needs its own protocol test pass.
+	//nolint:staticcheck // see above
 	"golang.org/x/net/http2"
+	//nolint:staticcheck // see above
 	"golang.org/x/net/http2/h2c"
 
 	"github.com/astralabs/tavilyd/internal/api"
@@ -65,7 +69,7 @@ func healthcheck() int {
 		fmt.Fprintf(os.Stderr, "healthcheck: %v\n", err)
 		return 1
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<12))
 	if resp.StatusCode != http.StatusOK {
 		fmt.Fprintf(os.Stderr, "healthcheck: status %d\n", resp.StatusCode)
@@ -102,13 +106,13 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("cache: %w", err)
 	}
-	defer cacheStore.Close()
+	defer func() { _ = cacheStore.Close() }()
 
 	proxyEngine, proxyPool, err := buildProxyEngine(cfg, log, metrics)
 	if err != nil {
 		return fmt.Errorf("proxy: %w", err)
 	}
-	defer proxyEngine.Close()
+	defer func() { _ = proxyEngine.Close() }()
 	if cfg.ProxyMode != "off" {
 		log.Info("proxy layer enabled", "mode", cfg.ProxyMode, "policy", cfg.ProxyPolicy)
 	}
@@ -117,7 +121,7 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("usage store: %w", err)
 	}
-	defer usageStore.Close()
+	defer func() { _ = usageStore.Close() }()
 
 	guard := security.NewGuard(cfg.AllowPrivateIPs, 4*time.Second)
 	if err := guard.SetAllowlist(cfg.SSRFAllowlist); err != nil {
@@ -163,19 +167,26 @@ func run() error {
 		log.Info("research enabled", "model", cfg.LLMModel, "workers", cfg.ResearchWorkers)
 	}
 
-	srv := api.NewServer(api.Deps{
+	deps := api.Deps{
 		Config: cfg, Log: log, Metrics: metrics, Cache: cacheStore, Searcher: searcher, SearcherProxy: searcherProxy,
 		Extractor: extractor, Scorer: scorer, Chunker: chunker,
-		Auth:     security.NewAuthenticator(cfg.APIKeys),
-		Limiter:  security.NewRateLimiter(cfg.RateLimitRPS, cfg.RateLimitBurst, 10*time.Minute),
-		Proxy:    proxyEngine,
-		Research: researchMgr,
-		LLM:      llmClient,
-		Usage:    usageStore,
-	})
+		Auth:    security.NewAuthenticator(cfg.APIKeys),
+		Limiter: security.NewRateLimiter(cfg.RateLimitRPS, cfg.RateLimitBurst, 10*time.Minute),
+		Proxy:   proxyEngine,
+		LLM:     llmClient,
+		Usage:   usageStore,
+	}
+	// A nil *research.Manager stored in the interface is not a nil interface, so
+	// the handlers' `research == nil` guard would miss it and panic on Get.
+	if researchMgr != nil {
+		deps.Research = researchMgr
+	}
+	srv := api.NewServer(deps)
 
 	httpSrv := &http.Server{
-		Addr:              cfg.Addr,
+		Addr: cfg.Addr,
+		//nolint:staticcheck // h2c is deprecated in favour of http.Server.Protocols, but
+		// switching negotiation here needs its own test pass; tracked as follow-up debt.
 		Handler:           h2c.NewHandler(srv.Router(), &http2.Server{MaxConcurrentStreams: 250}),
 		ReadHeaderTimeout: cfg.ReadHeaderTimeout,
 		ReadTimeout:       cfg.ReadTimeout,
@@ -338,12 +349,12 @@ func buildProxyEngine(cfg *config.Config, log *slog.Logger, m *observability.Met
 	if cfg.ProxyHostRulesFile != "" {
 		data, rerr := os.ReadFile(cfg.ProxyHostRulesFile)
 		if rerr != nil {
-			pool.Close()
+			_ = pool.Close()
 			return nil, nil, rerr
 		}
 		rules, rerr = proxy.ParseRules(data)
 		if rerr != nil {
-			pool.Close()
+			_ = pool.Close()
 			return nil, nil, rerr
 		}
 	}

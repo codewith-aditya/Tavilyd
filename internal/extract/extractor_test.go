@@ -93,7 +93,6 @@ func TestFetchPageNegativeCache(t *testing.T) {
 func TestExtractManyStreamsUntilWanted(t *testing.T) {
 	mux := http.NewServeMux()
 	for _, p := range []string{"/a", "/b", "/c", "/d", "/e"} {
-		p := p
 		mux.HandleFunc(p, func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			_, _ = w.Write([]byte(strings.Replace(articleHTML, "Distributed Systems Primer", "Article "+p, 1)))

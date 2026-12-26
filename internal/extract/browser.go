@@ -277,7 +277,7 @@ func (b *Browser) Health(ctx context.Context) (string, error) {
 	if err != nil {
 		return "down", err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<14))
 	if resp.StatusCode != http.StatusOK {
 		return "down", fmt.Errorf("devtools status %d", resp.StatusCode)

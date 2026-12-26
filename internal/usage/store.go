@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -29,10 +30,63 @@ func New(redisURL string) (*Store, error) {
 	return &Store{rdb: redis.NewClient(opts)}, nil
 }
 
+// Period selectors accepted by the HTTP layer and the store.
+const (
+	// PeriodAll is the lifetime counter, i.e. everything ever recorded.
+	PeriodAll = "all"
+	// PeriodMonth is the calendar month containing "now" (UTC).
+	PeriodMonth = "month"
+)
+
 // usageKey hashes the API key so Redis never stores plaintext credentials.
 func usageKey(apiKey string) string {
 	sum := sha256.Sum256([]byte(apiKey))
 	return "usage:v2:" + hex.EncodeToString(sum[:])
+}
+
+// usagePeriodKey names the bucket for a specific period label. The lifetime
+// counter keeps its original key so existing deployments keep their numbers.
+func usagePeriodKey(apiKey, label string) string {
+	if label == "" || label == PeriodAll {
+		return usageKey(apiKey)
+	}
+	sum := sha256.Sum256([]byte(apiKey))
+	return "usage:v2p:" + hex.EncodeToString(sum[:]) + ":" + label
+}
+
+// PeriodLabel resolves a selector to the label used for storage:
+//
+//	"all"        -> "all"           (lifetime)
+//	"month"      -> "2006-01"       (current calendar month, UTC)
+//	"2006-01"    -> "2006-01"       (explicit month)
+//
+// Anything else is rejected, so a typo cannot silently read the wrong bucket.
+func PeriodLabel(period string, now time.Time) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(period)) {
+	case "", PeriodAll, "all-time", "lifetime":
+		return PeriodAll, nil
+	case PeriodMonth, "current", "this-month":
+		return now.UTC().Format("2006-01"), nil
+	}
+	trimmed := strings.TrimSpace(period)
+	if t, err := time.Parse("2006-01", trimmed); err == nil {
+		return t.Format("2006-01"), nil
+	}
+	return "", fmt.Errorf("period must be one of: all, month, YYYY-MM")
+}
+
+// PeriodBounds returns the half-open [start, end) window a label covers, which
+// is what an invoice line needs. The lifetime bucket has no bounds.
+func PeriodBounds(label string, now time.Time) (start, end time.Time, ok bool) {
+	if label == "" || label == PeriodAll {
+		return time.Time{}, time.Time{}, false
+	}
+	t, err := time.Parse("2006-01", label)
+	if err != nil {
+		return time.Time{}, time.Time{}, false
+	}
+	start = time.Date(t.Year(), t.Month(), 1, 0, 0, 0, 0, time.UTC)
+	return start, start.AddDate(0, 1, 0), true
 }
 
 // Delta is one atomic batch of per-key counters.
@@ -81,34 +135,44 @@ func (s *Store) Record(ctx context.Context, apiKey string, d Delta) error {
 	}
 	c, cancel := context.WithTimeout(ctx, 900*time.Millisecond)
 	defer cancel()
-	key := usageKey(apiKey)
+	// Mirror the counters into the calendar-month bucket so /usage can answer
+	// "what did I use this month" without any scheduled reset job.
+	month := time.Now().UTC().Format("2006-01")
+	keys := []string{usageKey(apiKey), usagePeriodKey(apiKey, month)}
 	pipe := s.rdb.Pipeline()
 	fields := map[string]int64{
 		"requests": d.Requests, "searches": d.Searches, "extracts": d.Extracts,
 		"maps": d.Maps, "crawls": d.Crawls, "research": d.Research,
 		"credits": d.Credits, "tokens_in": d.TokensIn, "tokens_out": d.TokensOut,
 	}
-	for field, n := range fields {
-		if n != 0 {
-			pipe.HIncrBy(c, key, field, n)
+	for _, key := range keys {
+		for field, n := range fields {
+			if n != 0 {
+				pipe.HIncrBy(c, key, field, n)
+			}
 		}
-	}
-	if d.Requests != 0 {
-		pipe.HSet(c, key, "last_used", time.Now().Unix())
+		if d.Requests != 0 {
+			pipe.HSet(c, key, "last_used", time.Now().Unix())
+		}
 	}
 	_, err := pipe.Exec(c)
 	return err
 }
 
-// Snapshot reads all counters for a key.
+// Snapshot reads the lifetime counters for a key.
 func (s *Store) Snapshot(ctx context.Context, apiKey string) (Snapshot, error) {
+	return s.SnapshotPeriod(ctx, apiKey, PeriodAll)
+}
+
+// SnapshotPeriod reads the counters for one period label ("all" or "2006-01").
+func (s *Store) SnapshotPeriod(ctx context.Context, apiKey, label string) (Snapshot, error) {
 	var out Snapshot
 	if s == nil {
 		return out, nil
 	}
 	c, cancel := context.WithTimeout(ctx, 700*time.Millisecond)
 	defer cancel()
-	m, err := s.rdb.HGetAll(c, usageKey(apiKey)).Result()
+	m, err := s.rdb.HGetAll(c, usagePeriodKey(apiKey, label)).Result()
 	if err != nil {
 		return out, err
 	}

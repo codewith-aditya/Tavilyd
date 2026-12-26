@@ -161,12 +161,17 @@ func TestContractResearch(t *testing.T) {
 	stub.job.Content = "Report [1]\n\n## Sources\n\n1. [x](https://example.com)"
 	stub.job.Sources = []research.Source{{ID: 1, Title: "x", URL: "https://example.com"}}
 	stub.job.ResponseTime = 1.5
-	resp, err := http.Get(env.server.URL + "/research/" + id)
+	getReq, err := http.NewRequest(http.MethodGet, env.server.URL+"/research/"+id, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	getReq.Header.Set("Authorization", "Bearer "+testKey)
+	resp, err := http.DefaultClient.Do(getReq)
 	if err != nil {
 		t.Fatal(err)
 	}
 	body, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	var got map[string]any
 	validateResponseMethod(t, doc, http.MethodGet, "/research/{request_id}", resp.StatusCode, body, &got)
 }
@@ -199,7 +204,7 @@ func TestNo5xxOnDocumentedEnums(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		if resp.StatusCode >= 500 {
 			t.Fatalf("payload %v -> %d", payload, resp.StatusCode)
 		}
@@ -216,7 +221,7 @@ func TestNo5xxOnDocumentedEnums(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		if resp.StatusCode >= 500 {
 			t.Fatalf("extract payload %v -> %d", payload, resp.StatusCode)
 		}

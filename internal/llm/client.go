@@ -221,7 +221,7 @@ func (c *Client) once(ctx context.Context, body []byte) (string, int, error) {
 		if err != nil {
 			return nil, err
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		data, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 		if err != nil {
 			return nil, err
@@ -491,7 +491,7 @@ func (c *Client) Probe(ctx context.Context) error {
 			continue
 		}
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<14))
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
 			lastErr = fmt.Errorf("models status %d", resp.StatusCode)
 			if resp.StatusCode >= 500 {
@@ -528,7 +528,7 @@ func (c *Client) Healthy(ctx context.Context) (string, error) {
 		resp, err = c.http.Do(req)
 		if err == nil {
 			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<14))
-			resp.Body.Close()
+			_ = resp.Body.Close()
 			if resp.StatusCode != http.StatusOK {
 				err = fmt.Errorf("models status %d", resp.StatusCode)
 			}

@@ -39,7 +39,6 @@ func siteServer(t *testing.T) *httptest.Server {
 	t.Helper()
 	mux := http.NewServeMux()
 	for i := 0; i < 3; i++ {
-		i := i
 		mux.HandleFunc(fmt.Sprintf("/post%d", i), func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			body := fmt.Sprintf(`<html><head><title>Post %d</title></head><body>
@@ -207,7 +206,7 @@ func (e *testEnv) post(t *testing.T, path string, payload any, key string) httpR
 	if err != nil {
 		t.Fatalf("request: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		t.Fatal(err)
@@ -395,7 +394,7 @@ func TestHealthReportsDependencies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status %d", resp.StatusCode)
 	}
@@ -430,7 +429,7 @@ func TestLiveAndReady(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
 			t.Fatalf("%s => %d", path, resp.StatusCode)
 		}
@@ -458,7 +457,7 @@ func TestUnknownRouteReturnsJSON404(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("status %d", resp.StatusCode)
 	}

@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>API reference — Astra Search</title>
+<meta name="description" content="Tavily-compatible /search and /extract, Exa facade, research and usage endpoints with curl examples.">
+<meta name="theme-color" content="#ececea">
+<link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/assets/site.css?v=5">
+<script>if(document.visibilityState!=='hidden')document.documentElement.classList.add('js')</script>
+</head>
+<body>
+<header class="nav">
+  <a class="brand" href="/"><span class="logo"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 2.8 14 9l6.2 2-6.2 2-2 6.2-2-6.2L3.8 11 10 9l2-6.2Z" fill="currentColor"/><circle cx="18.6" cy="4.2" r="1.4" fill="currentColor" opacity=".65"/></svg></span><span>Astra Search</span></a>
+  <nav class="nav-links" aria-label="Primary"><a href="/docs">Docs</a><a href="/api" aria-current="page">API</a><a href="/mcp">MCP</a><a href="/status">Status</a></nav>
+  <div class="nav-actions">
+    <a class="btn btn-ghost h36 github-link" href="https://github.com/codewith-aditya/tavilyd" rel="noopener"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .7a11.3 11.3 0 0 0-3.6 22c.6.1.8-.2.8-.5v-1.8c-3.2.7-3.9-1.5-3.9-1.5-.5-1.3-1.3-1.6-1.3-1.6-1.1-.7.1-.7.1-.7 1.2.1 1.9 1.2 1.9 1.2 1 1.8 2.7 1.3 3.4 1 .1-.8.4-1.3.8-1.6-2.6-.3-5.3-1.3-5.3-5.8 0-1.3.5-2.3 1.2-3.2-.1-.3-.5-1.5.1-3.1 0 0 1-.3 3.2 1.2a11 11 0 0 1 5.8 0C17 4.2 18 4.5 18 4.5c.6 1.6.2 2.8.1 3.1.8.9 1.2 1.9 1.2 3.2 0 4.5-2.7 5.5-5.3 5.8.4.4.8 1.1.8 2.2v3.3c0 .3.2.6.8.5A11.3 11.3 0 0 0 12 .7Z"/></svg><span>GitHub</span></a>
+    <a class="btn btn-primary h36" href="/docs">Get started</a>
+  </div>
+</header>
+<main><section style="padding:150px 0 56px"><div class="container">
+<div class="eyebrow">API reference</div><h1 style="max-width:920px">Same shapes. <span class="accent">Your base URL.</span></h1>
+<p class="lead" style="margin-top:20px">Tavily-compatible JSON with <span class="mono">Authorization: Bearer &lt;API_KEY&gt;</span>. The Exa facade accepts <span class="mono">x-api-key</span> too. Local base URL: <span class="mono">http://localhost:8080</span>.</p>
+<div class="toc"><a href="#search">/search</a><a href="#extract">/extract</a><a href="#exa">/exa/*</a><a href="#research">/research</a><a href="#usage">/usage</a></div>
+</div></section>
+<section style="padding-top:0"><div class="container">
+<div class="note" style="margin-bottom:28px"><b>Auth:</b> send the key in the header, never in a URL. The legacy body <span class="mono">api_key</span> is accepted; health endpoints need no key. Rate limit is per key (default 600 RPM, burst 20); quota exhaustion returns 432.</div>
+<div class="grid2">
+<div class="bezel" id="search" data-reveal><div class="in endpoint"><div class="endpoint-head"><span class="method">POST</span><span class="path">/search</span></div><p>Web search + extracted, chunked and reranked content.</p><div class="code-wrap"><button class="btn btn-ghost h28 copy" type="button" data-copy>Copy</button><pre class="code-block"><code>curl -sS -X POST "$BASE_URL/search" \
+  -H "Authorization: Bearer <API_KEY>" \
+  -H "Content-Type: application/json" \
+  -d '{"query":"kubernetes readiness probe",
+       "search_depth":"basic",
+       "max_results":5}' </code></pre></div></div></div>
+<div class="bezel" id="extract" data-reveal style="--d:.06s"><div class="in endpoint"><div class="endpoint-head"><span class="method">POST</span><span class="path">/extract</span></div><p>Cleaned markdown or text for up to 20 URLs.</p><div class="code-wrap"><button class="btn btn-ghost h28 copy" type="button" data-copy>Copy</button><pre class="code-block"><code>curl -sS -X POST "$BASE_URL/extract" \
+  -H "Authorization: Bearer <API_KEY>" \
+  -H "Content-Type: application/json" \
+  -d '{"urls":["https://example.com"],
+       "format":"markdown"}' </code></pre></div></div></div>
+<div class="bezel" id="exa" data-reveal style="--d:.12s"><div class="in endpoint"><div class="endpoint-head"><span class="method">POST</span><span class="path">/exa/search</span></div><p>Exa request/response shape; highlights, text, <span class="mono">costDollars: 0</span>.</p><div class="code-wrap"><button class="btn btn-ghost h28 copy" type="button" data-copy>Copy</button><pre class="code-block"><code>curl -sS -X POST "$BASE_URL/exa/search" \
+  -H "x-api-key: <API_KEY>" \
+  -H "Content-Type: application/json" \
+  -d '{"query":"kubernetes readiness probe",
+       "type":"auto","numResults":3,
+       "contents":{"highlights":true}}' </code></pre></div></div></div>
+<div class="bezel" data-reveal style="--d:.18s"><div class="in endpoint"><div class="endpoint-head"><span class="method">POST</span><span class="path">/exa/contents</span></div><p>Exa contents for known URLs; failures appear under <span class="mono">statuses</span>.</p><div class="code-wrap"><button class="btn btn-ghost h28 copy" type="button" data-copy>Copy</button><pre class="code-block"><code>curl -sS -X POST "$BASE_URL/exa/contents" \
+  -H "x-api-key: <API_KEY>" \
+  -H "Content-Type: application/json" \
+  -d '{"ids":["https://en.wikipedia.org/wiki/Kubernetes"],
+       "text":true,"highlights":true}' </code></pre></div></div></div>
+<div class="bezel" id="research" data-reveal><div class="in endpoint"><div class="endpoint-head"><span class="method">POST</span><span class="path">/research</span></div><p>Qwen deep-research job; poll <span class="mono">GET /research/<built-in function id></span> for 202/200.</p><div class="code-wrap"><button class="btn btn-ghost h28 copy" type="button" data-copy>Copy</button><pre class="code-block"><code>curl -sS -X POST "$BASE_URL/research" \
+  -H "Authorization: Bearer <API_KEY>" \
+  -H "Content-Type: application/json" \
+  -d '{"input":"What is a readiness probe?",
+       "model":"mini"}' </code></pre></div></div></div>
+<div class="bezel" id="usage" data-reveal style="--d:.06s"><div class="in endpoint"><div class="endpoint-head"><span class="method">GET</span><span class="path">/usage</span></div><p>Requests, searches, extracts, credits, token estimates and rate-limit metadata.</p><div class="code-wrap"><button class="btn btn-ghost h28 copy" type="button" data-copy>Copy</button><pre class="code-block"><code>curl -sS "$BASE_URL/usage" \
+  -H "Authorization: Bearer <API_KEY>" </code></pre></div></div></div>
+</div>
+<div class="bezel" style="margin-top:16px"><div class="in"><table class="table"><thead><tr><th>Status</th><th>When</th></tr></thead><tbody><tr><td><span class="badge">401</span></td><td>missing, invalid, revoked or expired key</td></tr><tr><td><span class="badge">429</span></td><td>per-key rate limit; check <span class="mono">Retry-After</span></td></tr><tr><td><span class="badge">432</span></td><td>credit quota exhausted (<span class="mono">X-Credits-*</span> headers)</td></tr><tr><td><span class="badge">502 / 504</span></td><td>discovery failed / request deadline</td></tr></tbody></table></div></div>
+</div></section></main>
+<footer><div class="container">
+  <div class="foot-grid">
+    <div class="foot foot-brand">
+      <a class="brand" href="/"><span class="logo"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 2.8 14 9l6.2 2-6.2 2-2 6.2-2-6.2L3.8 11 10 9l2-6.2Z" fill="currentColor"/><circle cx="18.6" cy="4.2" r="1.4" fill="currentColor" opacity=".65"/></svg></span><span>Astra Search</span></a>
+      <p>Self-hosted, Tavily-compatible search and extraction for AI agents. Independent open-source project, not affiliated with Tavily or Exa.</p>
+      <p style="margin-top:12px"><a class="github-link" href="https://github.com/codewith-aditya/tavilyd" rel="noopener"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .7a11.3 11.3 0 0 0-3.6 22c.6.1.8-.2.8-.5v-1.8c-3.2.7-3.9-1.5-3.9-1.5-.5-1.3-1.3-1.6-1.3-1.6-1.1-.7.1-.7.1-.7 1.2.1 1.9 1.2 1.9 1.2 1 1.8 2.7 1.3 3.4 1 .1-.8.4-1.3.8-1.6-2.6-.3-5.3-1.3-5.3-5.8 0-1.3.5-2.3 1.2-3.2-.1-.3-.5-1.5.1-3.1 0 0 1-.3 3.2 1.2a11 11 0 0 1 5.8 0C17 4.2 18 4.5 18 4.5c.6 1.6.2 2.8.1 3.1.8.9 1.2 1.9 1.2 3.2 0 4.5-2.7 5.5-5.3 5.8.4.4.8 1.1.8 2.2v3.3c0 .3.2.6.8.5A11.3 11.3 0 0 0 12 .7Z"/></svg> github.com/codewith-aditya/tavilyd</a></p>
+    </div>
+    <div class="foot"><h4>Product</h4><a href="/docs">Documentation</a><a href="/api">API reference</a><a href="/mcp">MCP server</a><a href="/status">Live status</a></div>
+    <div class="foot"><h4>Project</h4><a href="https://github.com/codewith-aditya/tavilyd" rel="noopener">GitHub</a><a href="https://github.com/codewith-aditya/tavilyd/releases/tag/v1.0.0" rel="noopener">v1.0.0 release</a><a href="https://github.com/codewith-aditya/tavilyd/blob/v1.0.0/BENCHMARKS.md" rel="noopener">Benchmarks</a><a href="https://github.com/codewith-aditya/tavilyd/blob/v1.0.0/SECURITY.md" rel="noopener">Security</a></div>
+    <div class="foot"><h4>Legal</h4><a href="/privacy">Privacy</a><a href="/terms">Terms</a><a href="https://github.com/codewith-aditya/tavilyd/blob/v1.0.0/LICENSE" rel="noopener">MIT license</a></div>
+  </div>
+  <div class="foot-bottom"><span>© 2026 Astra Search · astragpt.dev</span><span><a href="/health">raw /health</a> · <a href="/livez">/livez</a> · <a href="/readyz">/readyz</a></span></div>
+</div></footer>
+<script src="/assets/site.js?v=5"></script>
+</body>
+</html>

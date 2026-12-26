@@ -21,13 +21,27 @@ func (s *Server) Router() http.Handler {
 	mux.HandleFunc("GET /{$}", s.HandleRoot)
 	mux.HandleFunc("/", s.HandleNotFound)
 
+	idem := newIdempotencyMiddleware(s.cache, s.cfg.IdempotencyTTL, 0, s.log)
+
+	// Order matters: the request-scoped logger is installed before the panic
+	// handler so a recovered panic logs with its request id, and the key context
+	// is installed before the limiter so it can bucket on a verified credential.
 	return Chain(mux,
 		RequestIDMiddleware,
+		AccessLogMiddleware(s.log, s.metrics, func(r *http.Request) string {
+			if p := r.Pattern; p != "" {
+				return p
+			}
+			_, p := mux.Handler(r)
+			return p
+		}),
 		RecoverMiddleware(s.log),
 		APIKeyContextMiddleware(s.auth),
 		UsageMiddleware(s.usage, s.auth),
 		BodyLimitMiddleware(s.cfg.MaxBodyBytes),
-		AccessLogMiddleware(s.log, s.metrics),
 		RateLimitMiddleware(s.limiter, s.metrics),
+		// Innermost: a replayed request must not create a second job or charge a
+		// second credit, so the handler is the first thing it skips.
+		idem.Middleware,
 	)
 }

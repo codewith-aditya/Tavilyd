@@ -129,6 +129,15 @@ exist (or the stage deadline hits), stragglers are cancelled through the
 request-scoped context. A hard 6 s request deadline returns partial results
 where possible.
 
+The research SSE response is the one streaming path that deliberately outlives
+`HTTP_WRITE_TIMEOUT`: `http.Server.WriteTimeout` is an absolute deadline for the
+whole response, so the handler clears its write deadline through
+`http.ResponseController` (the HTTP/1.1 writer and the h2c writer both implement
+`SetWriteDeadline`) and keeps a 15 s heartbeat. Every wrapper in the middleware
+chain therefore exposes `Unwrap`, or the controller cannot reach the real writer
+and the call fails with `ErrNotSupported`. A heartbeat that cannot be written
+cancels the job, so a dead peer cannot pin a worker.
+
 ## Other endpoints
 
 | endpoint | implementation |
@@ -191,9 +200,23 @@ request context or an explicit stage context; `goleak` covers key packages.
 | extracted markdown | URL + cache version | 24 h |
 | negative extraction | URL | 5 min |
 | research job | job id | 24 h |
+| idempotency record | caller identity + `Idempotency-Key` | `IDEMPOTENCY_TTL` (24 h) |
 
 `CACHE_VERSION` invalidates stale extraction/cleanup output after a pipeline
 change. Redis failures never turn into a 5xx; the service runs cacheless.
+
+The search key covers every field that changes the response — depth, topic,
+result count, domains, chunks, date filters, country, language, safe search and
+the favicon/published-date toggles — so one caller's filtered or shaped result is
+never served to another. `include_answer` is generated **inside** the cached
+payload, which is what keeps a cache hit from paying for a second LLM call, and
+the answer's tokens are recorded only on generation.
+
+Idempotent replay reuses the same store: the record is the full response
+(status, allowlisted headers, body) keyed by caller identity plus the
+`Idempotency-Key` header. It is written only for completed 2xx/4xx responses;
+5xx, event streams and bodies above 4 MiB are not stored, and concurrent
+duplicates are collapsed in-process with `singleflight` before the handler runs.
 
 ## Security
 
@@ -202,7 +225,17 @@ change. Redis failures never turn into a 5xx; the service runs cacheless.
   every redirect, cap redirects. Optional allowlist for private targets.
 - **Auth**: constant-time key comparison; auth disabled only when `API_KEY` is
   unset (a startup warning is logged).
-- **Rate limiting**: per-key token bucket, `429` with `Retry-After`.
+- **Rate limiting**: token bucket named after the **verified** credential, taken
+  from the request context that `APIKeyContextMiddleware` populates. An
+  unverified `Authorization` header falls back to one bucket per peer address, so
+  inventing keys cannot mint quota or grow the bucket map; pruning runs on a
+  schedule instead of on every call. `429` with `Retry-After`.
+- **Research access**: `GET /research/{id}` authenticates before anything else and
+  compares the job's owner with the caller's identity, answering `404` rather than
+  `403` so an id is not confirmed to exist. Jobs written before identities were
+  tracked carry the `anonymous` marker and stay readable.
+- **Idempotency**: replay keys are scoped per caller and hashed before they touch
+  Redis; the raw key never appears in a store key or a log line.
 - **Containers**: nonroot distroless API, read-only rootfs, `cap_drop: ALL`,
   `no-new-privileges`, internal-only sidecars.
 - **Logging**: API keys and full page bodies are never logged; proxy credentials
@@ -210,7 +243,13 @@ change. Redis failures never turn into a 5xx; the service runs cacheless.
 
 ## Observability
 
-- `log/slog` JSON logs, request id, stage timings.
+- `log/slog` JSON logs, request id, matched route, method, status, `outcome`
+  (`ok` / `client_error` / `server_error` / `panic`), stage timings.
+- One extra structured line per failed request with the wrapped cause; 5xx at
+  `ERROR`, other 4xx at `INFO`, and 401/404/429 at `DEBUG`.
+- Recovered panics log the stack trace, not just the panic value.
+- Error bodies carry the same `request_id` as the log line and the header, so a
+  customer report is one grep away.
 - Prometheus: HTTP, per-stage duration, cache, extraction outcomes, rerank,
   dependency health, engine suspensions, proxy outcomes.
 - `X-Timing: cache=…;search=…;tier1=…;tier2=…;rerank=…;total=…` on responses.
@@ -238,6 +277,11 @@ change. Redis failures never turn into a 5xx; the service runs cacheless.
 - Proxy TLS handshakes cost 1–5 s; per-engine timeouts still show up under load.
 - Brave is IP-blocked in this deployment and is excluded from `SEARCH_ENGINES`.
 - The uTLS path speaks HTTP/1.1; HTTP/2 fingerprinting is out of scope.
+- A stream whose peer goes silent without closing is detected by the 15 s
+  heartbeat, not immediately; the write deadline is deliberately cleared for the
+  lifetime of the SSE response.
+- Idempotent replay is stored in the shared cache, so with Redis down only the
+  in-process LRU can serve a retry (a restart loses the window).
 - Token counts for chunking are estimated (`CHARS_PER_TOKEN`), not tokenizer-exact.
 - `include_images` is best-effort; image extraction depends on the page markup.
 - The Exa facade is not Exa's neural index: no `summary` synthesis, no

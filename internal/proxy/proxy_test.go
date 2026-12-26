@@ -160,7 +160,7 @@ func TestListHotReload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer l.Close()
+	defer func() { _ = l.Close() }()
 	if s := l.Snapshot(); s.Total != 2 {
 		t.Fatalf("total = %d", s.Total)
 	}

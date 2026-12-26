@@ -219,7 +219,7 @@ func (e *Extractor) fetchAndParse(ctx context.Context, rawURL, depth string, inc
 		return art, 1, nil
 	}
 	if err1 != nil {
-		return nil, 2, fmt.Errorf("tier1: %v; tier2: %w", err1, err2)
+		return nil, 2, fmt.Errorf("tier1: %w; tier2: %w", err1, err2)
 	}
 	return nil, 2, fmt.Errorf("tier2: %w", err2)
 }
@@ -340,7 +340,6 @@ func (e *Extractor) ExtractManyWithStats(ctx context.Context, cands []Candidate,
 	results := make(chan item, len(cands))
 	g, gctx := errgroup.WithContext(runCtx)
 	for _, c := range cands {
-		c := c
 		g.Go(func() error {
 			if err := sem.Acquire(gctx, 1); err != nil {
 				return nil
@@ -356,7 +355,11 @@ func (e *Extractor) ExtractManyWithStats(ctx context.Context, cands []Candidate,
 				}
 			}
 			if err != nil {
-				e.log.Debug("extraction failed", "url", c.URL, "error", err)
+				// Request-scoped logger: the line must carry the same request_id as
+				// the access log, otherwise "search returned nothing" cannot be
+				// traced to the page that failed.
+				observability.FromContext(gctx).Debug("extraction failed",
+					"url", c.URL, "depth", depth, "error", err)
 				if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 					bump(&stats.Timeout)
 				} else {

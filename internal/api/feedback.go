@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/astralabs/tavilyd/internal/usage"
 )
 
 // FeedbackRequest is POST /feedback.
@@ -59,44 +61,86 @@ func (s *Server) HandleFeedback(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "feedback_id": id})
 }
 
-// HandleUsage implements GET /usage (current key's emulated credits).
+// HandleUsage implements GET /usage.
+//
+// The period selector makes the endpoint usable for billing:
+//
+//	?period=all      lifetime counters (default, backwards compatible)
+//	?period=month    the current calendar month (UTC)
+//	?period=2026-11  one specific month
+//
+// Monthly buckets are written alongside the lifetime counter, so a month rolls
+// over by construction and needs no reset job.
 func (s *Server) HandleUsage(w http.ResponseWriter, r *http.Request) {
 	if err := s.authenticate(r, ""); err != nil {
 		writeError(w, r, err)
 		return
 	}
-	resp := map[string]any{
-		"period": "all-time", "credits": 0, "requests": 0, "searches": 0,
-		"extracts": 0, "maps": 0, "crawls": 0, "research": 0,
-		"tokens_in": 0, "tokens_out": 0,
+	now := time.Now().UTC()
+	label, err := usage.PeriodLabel(r.URL.Query().Get("period"), now)
+	if err != nil {
+		writeError(w, r, Errorf(http.StatusBadRequest, "%s", err.Error()))
+		return
+	}
+	var snap usage.Snapshot
+	if s.usage != nil {
+		snap, err = s.usage.SnapshotPeriod(r.Context(), APIKeyFromContext(r.Context()), label)
+		if err != nil {
+			writeError(w, r, Errorf(http.StatusServiceUnavailable, "usage storage unavailable"))
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, s.usageView(snap, label, now))
+}
+
+// usageView renders one period of usage. It is pure so the shape can be tested
+// without Redis.
+func (s *Server) usageView(snap usage.Snapshot, label string, now time.Time) map[string]any {
+	periodName := "all-time"
+	if label != usage.PeriodAll {
+		periodName = label
+	}
+	view := map[string]any{
+		"period": periodName, "credits": snap.Credits, "requests": snap.Requests,
+		"searches": snap.Searches, "extracts": snap.Extracts, "maps": snap.Maps,
+		"crawls": snap.Crawls, "research": snap.Research,
+		"tokens_in": snap.TokensIn, "tokens_out": snap.TokensOut,
 		"rate_limit": map[string]any{
 			"rps": s.cfg.RateLimitRPS, "burst": s.cfg.RateLimitBurst,
 			"rpm": s.cfg.RateLimitRPS * 60,
 		},
 	}
-	if s.usage != nil {
-		snap, err := s.usage.Snapshot(r.Context(), APIKeyFromContext(r.Context()))
-		if err != nil {
-			writeError(w, r, Errorf(http.StatusServiceUnavailable, "usage storage unavailable"))
-			return
-		}
-		resp["credits"], resp["requests"], resp["searches"] = snap.Credits, snap.Requests, snap.Searches
-		resp["extracts"], resp["maps"], resp["crawls"] = snap.Extracts, snap.Maps, snap.Crawls
-		resp["research"], resp["tokens_in"], resp["tokens_out"] = snap.Research, snap.TokensIn, snap.TokensOut
-		limit := int64(s.cfg.CreditLimit)
-		resp["credit_limit"] = limit
-		if limit > 0 {
-			remaining := limit - snap.Credits
-			if remaining < 0 {
-				remaining = 0
-			}
-			resp["credits_remaining"] = remaining
-		} else {
-			resp["credits_remaining"] = nil
-		}
-		if snap.LastUsed > 0 {
-			resp["last_used"] = time.Unix(snap.LastUsed, 0).UTC().Format(time.RFC3339)
-		}
+	if start, end, ok := usage.PeriodBounds(label, now); ok {
+		view["period_start"] = start.Format(time.RFC3339)
+		view["period_end"] = end.Format(time.RFC3339)
 	}
-	writeJSON(w, http.StatusOK, resp)
+	// Report the window the quota is actually enforced over, so a customer can
+	// tell whether "credits_remaining" means this month or forever.
+	quotaPeriod, limit := s.quotaWindow()
+	view["quota_period"] = quotaPeriod
+	view["quota_period_label"] = labelOf(quotaPeriod, now)
+	view["credit_limit"] = limit
+	if limit > 0 {
+		remaining := limit - snap.Credits
+		if remaining < 0 {
+			remaining = 0
+		}
+		view["credits_remaining"] = remaining
+	} else {
+		view["credits_remaining"] = nil
+	}
+	if snap.LastUsed > 0 {
+		view["last_used"] = time.Unix(snap.LastUsed, 0).UTC().Format(time.RFC3339)
+	}
+	return view
+}
+
+// labelOf resolves a quota period selector to the label the caller can compare
+// against "period" in the same response.
+func labelOf(period string, now time.Time) string {
+	label, err := usage.PeriodLabel(period, now)
+	if err != nil {
+		return usage.PeriodAll
+	}
+	return label
 }

@@ -195,8 +195,10 @@ func (r *SearchRequest) Validate() (*ValidatedSearch, error) {
 	if r.MaxResults != nil {
 		maxResults = *r.MaxResults
 	}
-	if maxResults < 0 || maxResults > 20 {
-		return nil, fmt.Errorf("max_results must be between 0 and 20")
+	// 0 used to be accepted and answered with an empty payload that was then
+	// cached under the same key as a normal request, poisoning it for everyone.
+	if maxResults < 1 || maxResults > 20 {
+		return nil, fmt.Errorf("max_results must be between 1 and 20")
 	}
 	chunks := 3
 	if r.ChunksPerSource != nil {
@@ -264,10 +266,10 @@ func (r *SearchRequest) Validate() (*ValidatedSearch, error) {
 		return nil, fmt.Errorf("exclude_domains: %w", err)
 	}
 	if len(inc) > 300 {
-		return nil, fmt.Errorf("Max 300 include_domains are allowed.")
+		return nil, fmt.Errorf("Max 300 include_domains are allowed.") //nolint:staticcheck // Tavily-compatible message
 	}
 	if len(exc) > 150 {
-		return nil, fmt.Errorf("Max 150 exclude_domains are allowed.")
+		return nil, fmt.Errorf("Max 150 exclude_domains are allowed.") //nolint:staticcheck // Tavily-compatible message
 	}
 	return &ValidatedSearch{
 		Query: q, SearchDepth: depth, MaxResults: maxResults, ChunksPerSource: chunks,
@@ -350,7 +352,7 @@ func (r *ExtractRequest) Validate() (*ValidatedExtract, error) {
 		return nil, fmt.Errorf("urls is required")
 	}
 	if len(r.URLs) > 20 {
-		return nil, fmt.Errorf("Max 20 URLs are allowed.")
+		return nil, fmt.Errorf("Max 20 URLs are allowed.") //nolint:staticcheck // Tavily-compatible message
 	}
 	seen := make(map[string]struct{}, len(r.URLs))
 	out := make([]string, 0, len(r.URLs))
@@ -370,7 +372,7 @@ func (r *ExtractRequest) Validate() (*ValidatedExtract, error) {
 		out = append(out, raw)
 	}
 	if len(out) == 0 {
-		return nil, fmt.Errorf("All URLs failed validation.")
+		return nil, fmt.Errorf("All URLs failed validation.") //nolint:staticcheck // Tavily-compatible message
 	}
 	depth := strings.ToLower(strings.TrimSpace(r.ExtractDepth))
 	if depth == "" {

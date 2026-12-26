@@ -1,0 +1,84 @@
+# Changelog
+
+All notable changes to this project. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow the
+`v1.0.0` tag this bundle was cut from.
+
+## Unreleased
+
+### Added
+
+- **`Idempotency-Key` on every `POST`.** The first execution's response is stored
+  for `IDEMPOTENCY_TTL` (default `24h`) and replayed for retries from the same
+  caller, marked with `X-Idempotent-Replay: true`. No duplicate research job and
+  no second credit charge. A `5xx` is never stored, concurrent duplicates are
+  serialised in-process, and event streams or bodies above 4 MiB fall back to a
+  real execution. Keys are hashed before they reach Redis.
+- **Billing windows on `GET /usage`.** `?period=month` and `?period=YYYY-MM` read
+  the calendar-month counters; responses carry `period_start`, `period_end`,
+  `quota_period` and `quota_period_label`. The default (`?period=all`) is
+  unchanged. Counters are written to both buckets in one Redis pipeline, so a new
+  month starts at zero without a reset job.
+- **Monthly quota.** `CREDIT_LIMIT_PERIOD=month` with `CREDIT_LIMIT_MONTHLY`
+  enforces a per-calendar-month cap; the default stays the lifetime
+  `CREDIT_LIMIT`, so existing deployments are unaffected.
+- `X-Request-ID` is echoed in error bodies, next to `detail.error`, so a client
+  report maps to one log line.
+
+### Changed
+
+- `max_results` is validated as **1–20**. `0` returns `400` instead of an empty
+  payload that was then cached under the same key as a normal 5-result query.
+- `include_answer` is generated **inside** the cached search payload, so a cache
+  hit no longer pays for a second LLM call; the answer's tokens are recorded only
+  on generation. Missing answers report `X-Answer-Status: unavailable` instead of
+  silently returning `null`.
+- Rate-limit buckets are named after the **verified** key. An unverified
+  `Authorization` header now falls back to one bucket per peer address, and
+  buckets are pruned on a schedule instead of on every request.
+- Failed requests log one structured line with the matched route, the status, an
+  `outcome` label and the wrapped cause. Levels: 5xx `ERROR`, other 4xx `INFO`,
+  401/404/429 `DEBUG`. Recovered panics log a stack trace.
+
+### Fixed
+
+- `GET /research/{id}` now authenticates and enforces job ownership (`404` for
+  another key's job); jobs stored before identities existed stay readable.
+- A missing research manager no longer panics: `LLM_ENABLED=false` returned a
+  recovered `500`, now `503`.
+- The search cache key covers country, language, safe-search and the
+  favicon/published-date toggles, so one caller's filtered result is not served
+  to another.
+- Research SSE streams are no longer truncated by `HTTP_WRITE_TIMEOUT`. The
+  handler clears its write deadline (`http.ResponseController`) and heartbeats
+  every 15 s; the middleware wrappers expose `Unwrap` so deadline control works
+  through the chain, and a failed heartbeat cancels the job.
+- The access log records the matched route (`POST /search`) instead of
+  `unmatched`, which also fixes the route label of every HTTP metric.
+- Inbound `X-Request-ID` values are restricted to `A-Za-z0-9._:-` (≤128 chars);
+  anything else is replaced with a UUIDv4 instead of being echoed into the logs.
+
+### Build and release
+
+- `scripts/release.sh` cross-compiles the server, MCP adapter and proxy relay for
+  linux/darwin/windows on amd64 and arm64, stamps the tag as `main.buildVersion`
+  and writes `checksums.txt`.
+- `.github/workflows/release.yml` runs vet + tests, publishes the archives as a
+  GitHub Release on any `v*` tag, then pushes `tavilyd` and
+  `tavilyd-proxyrelay` images to GHCR for both architectures.
+- CI now triggers on `release/v1` and on tags; previously it only ran on `main`,
+  a branch this repository does not use.
+- `RELEASING.md` documents the two separate jobs (replaying the tree onto the
+  remote history without `--force`, and cutting a release).
+
+### Documentation
+
+- README, ARCHITECTURE, DOCS and `docs/STATE.md` describe the new endpoints,
+  headers, environment variables and failure modes; `.env.example` lists
+  `IDEMPOTENCY_TTL`, `CREDIT_LIMIT_PERIOD` and `CREDIT_LIMIT_MONTHLY`.
+
+### Tests
+
+- 42 new tests across `internal/api`, `internal/usage` and `internal/cache`
+  covering idempotent replay, billing periods, cached answers, research auth and
+  ownership, rate-limit keying, SSE survival and request-tracing behaviour.

@@ -208,7 +208,7 @@ func callTool(raw json.RawMessage) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("api status %d: %s", resp.StatusCode, strings.TrimSpace(string(data)))

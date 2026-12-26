@@ -32,7 +32,7 @@ func fakeConnectProxy(t *testing.T, forwardTo string) string {
 				return
 			}
 			go func(c net.Conn) {
-				defer c.Close()
+				defer func() { _ = c.Close() }()
 				br := bufio.NewReader(c)
 				line, err := br.ReadString('\n')
 				if err != nil {
@@ -52,9 +52,9 @@ func fakeConnectProxy(t *testing.T, forwardTo string) string {
 					_, _ = io.WriteString(c, "HTTP/1.1 502 Bad Gateway\r\n\r\n")
 					return
 				}
-				defer up.Close()
+				defer func() { _ = up.Close() }()
 				_, _ = io.WriteString(c, "HTTP/1.1 200 Connection established\r\n\r\n")
-				go io.Copy(up, br)
+				go func() { _, _ = io.Copy(up, br) }()
 				_, _ = io.Copy(c, up)
 			}(conn)
 		}

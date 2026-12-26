@@ -57,7 +57,7 @@ BM25 for `fast`) → floor + backfill (pool 2x max_results) → response.
 | SearXNG fallback | `SEARXNG_PROXY_URL=http://searxng:8080` (direct instance) |
 | SearXNG proxying | `PROXY_SEARXNG=on` for the proxy instance |
 | engines | bing, duckduckgo, yahoo (2 per query, round-robin, 2 min cooldown); google disabled, brave removed (IP blocked) |
-| research | `LLM_BASE_URL=<private inference endpoint>`, model `Qwen3.8-27B-FP8`, create status 200 |
+| research | `LLM_BASE_URL=<private inference endpoint>`, model `nvidia/nemotron-3.5-lightning`, `LLM_THINKING=off`, create status 200 |
 
 ## Environment variables
 
@@ -140,6 +140,9 @@ startup. Defaults from `internal/config/config.go` plus compose-only vars.
 | `PROXY_STICKY_TEMPLATE` | `""` |
 | `PROXY_TLS_INSECURE` | `false` |
 | `CREDIT_LIMIT` | `0` (unlimited; 402 when exceeded) |
+| `CREDIT_LIMIT_PERIOD` | `all` or `month` (month needs `CREDIT_LIMIT_MONTHLY`) |
+| `CREDIT_LIMIT_MONTHLY` | `0` (cap used when `CREDIT_LIMIT_PERIOD=month`) |
+| `IDEMPOTENCY_TTL` | `24h` (replay window for `Idempotency-Key`; 0 disables) |
 | `RATE_LIMIT_BURST` | `20` |
 | `RATE_LIMIT_RPS` | `10` |
 | `RAW_CONTENT_MAX_CHARS` | `60000` |
@@ -198,16 +201,27 @@ startup. Defaults from `internal/config/config.go` plus compose-only vars.
 
 ## Usage accounting (per key)
 
-- `GET /usage` returns all-time `requests, searches, extracts, maps, crawls,
-  research, credits, tokens_in, tokens_out, last_used` plus the key's
-  `rate_limit` (`rps/burst/rpm`).
+- `GET /usage` returns `requests, searches, extracts, maps, crawls, research,
+  credits, tokens_in, tokens_out, last_used` plus the key's `rate_limit`
+  (`rps/burst/rpm`). `?period=month` (or `YYYY-MM`) reads the calendar-month
+  bucket instead of the lifetime one and adds `period_start`/`period_end`,
+  `quota_period` and `quota_period_label`.
+- Counters are written to the lifetime hash **and** the month hash in one
+  pipeline, so a new month starts at zero with no reset job.
 - Counters are stored in Redis under a SHA-256 hash of the key (plaintext keys
   are never used in Redis keys).
 - Credits are charged on every request, not only when `include_usage` is set.
 - Tokens are estimated at 4 chars/token; they are accounting metadata, not
   tokenizer-exact.
-- Rate limit: per-key token bucket, default 10 rps / burst 20 (600 RPM); 429 +
-  `Retry-After` on exhaustion.
+- Rate limit: token bucket per **verified** key, default 10 rps / burst 20
+  (600 RPM); 429 + `Retry-After` on exhaustion. An unverified or rotated
+  `Authorization` header shares one bucket per peer address.
+- Quota window: `CREDIT_LIMIT_PERIOD=all` (default) enforces the lifetime
+  `CREDIT_LIMIT`; `=month` enforces `CREDIT_LIMIT_MONTHLY` against the current
+  month. Both answer 402 through `enforceQuota`.
+- `Idempotency-Key` on any POST replays the stored response for
+  `IDEMPOTENCY_TTL` (24 h) per caller, so a retry cannot create a second job or
+  charge twice.
 
 ## Health model (after the probe fix)
 
@@ -303,6 +317,10 @@ duckduckgo 19.1, 620; brave 19.2, 623 (0% empty). Full tables in
   `SEARXNG_URL=searxng-proxy`, a burst gave only duckduckgo (bing/brave/google/
   yahoo: timeout) and 3.4 s wall time for 5 results. The direct instance remains
   the fallback; per-engine timeouts are a P2 item.
+- **Nemotron is a reasoning model by default.** It spends the token budget in
+  `reasoning` and can return `content:null` until a long generation. Send
+  `chat_template_kwargs: {"enable_thinking": false}` (the modelrouter channel
+  has a param override for this) and use `LLM_THINKING=off`.
 - **Silent env wiring bugs**: `SNIPPET_FALLBACK` existed as a struct field but the
   loader never read it, so an eval run silently used the wrong config. Any new
   env var needs a loader test, not just a struct field.

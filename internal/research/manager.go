@@ -126,6 +126,9 @@ func (m *Manager) Cancel(id string) {
 
 // Get returns the live job if present, else the stored one.
 func (m *Manager) Get(ctx context.Context, id string) (*Job, error) {
+	if m == nil || m.store == nil {
+		return nil, ErrNotFound
+	}
 	m.mu.Lock()
 	job := m.jobs[id]
 	m.mu.Unlock()

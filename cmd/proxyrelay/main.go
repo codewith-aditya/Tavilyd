@@ -54,7 +54,7 @@ func healthcheck() int {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<12))
 	if resp.StatusCode != http.StatusOK {
 		return 1
@@ -96,7 +96,7 @@ func run() error {
 	if n, _ := strconv.Atoi(env("PROXY_MAX_CONNS_PER_PROXY", "64")); n > 0 {
 		engine.SetMaxConns(n)
 	}
-	defer engine.Close()
+	defer func() { _ = engine.Close() }()
 
 	guard := security.NewGuard(false, 3*time.Second)
 	srv := &http.Server{
@@ -169,7 +169,7 @@ func (r *relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		http.Error(w, "upstream dial failed", http.StatusBadGateway)
 		return
 	}
-	defer upstream.Close()
+	defer func() { _ = upstream.Close() }()
 
 	hj, ok := w.(http.Hijacker)
 	if !ok {
@@ -180,7 +180,7 @@ func (r *relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	if err != nil {
 		return
 	}
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 	_, _ = io.WriteString(client, "HTTP/1.1 200 Connection established\r\n\r\n")
 	done := make(chan struct{}, 2)
 	go func() { _, _ = io.Copy(upstream, client); done <- struct{}{} }()

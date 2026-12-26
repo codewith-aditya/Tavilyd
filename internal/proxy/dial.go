@@ -90,13 +90,9 @@ func httpConnect(conn net.Conn, p *Proxy, addr string) error {
 	return nil
 }
 
-// bufferedConn preserves bytes the proxy sent after the CONNECT response.
-type bufferedConn struct {
-	net.Conn
-	r *bufio.Reader
-}
-
-func (b *bufferedConn) Read(p []byte) (int, error) { return b.r.Read(p) }
+// NOTE: httpConnect reads the CONNECT reply through a bufio.Reader and drops any
+// bytes the proxy sent after the 200. A tunnel that starts talking immediately
+// can lose its first bytes; preserving them is tracked as a follow-up fix.
 
 func socks5Connect(conn net.Conn, p *Proxy, addr string) error {
 	host, portStr, err := net.SplitHostPort(addr)

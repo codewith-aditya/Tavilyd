@@ -319,7 +319,6 @@ func (e *Engine) searchAll(ctx context.Context, queries []string) []Source {
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(4)
 	for _, q := range queries {
-		q := q
 		g.Go(func() error {
 			res, err := e.tools.Search(gctx, q, 6)
 			if e.log != nil {

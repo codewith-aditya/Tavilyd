@@ -89,3 +89,36 @@ func TestLRUCopySemantics(t *testing.T) {
 		t.Fatal("cache must copy on read")
 	}
 }
+
+// Every field that changes the response must change the key, otherwise one
+// caller's shape (or filtered set) is served to everyone else for a full TTL.
+func TestSearchKeyCoversResponseAffectingFields(t *testing.T) {
+	base := SearchKeyInput{Query: "kubernetes probe", SearchDepth: "basic", MaxResults: 5}
+	mutations := map[string]func(*SearchKeyInput){
+		"country":                  func(in *SearchKeyInput) { in.Country = "de" },
+		"language":                 func(in *SearchKeyInput) { in.Language = "de" },
+		"filter_by_language":       func(in *SearchKeyInput) { in.FilterByLanguage = true },
+		"safe_search":              func(in *SearchKeyInput) { in.SafeSearch = true },
+		"include_favicon":          func(in *SearchKeyInput) { in.IncludeFavicon = true },
+		"include_published_date":   func(in *SearchKeyInput) { in.IncludePublishedDate = true },
+		"filter_by_published_date": func(in *SearchKeyInput) { in.FilterByPublishedDate = true },
+	}
+	baseKey := base.Key()
+	for name, apply := range mutations {
+		in := base
+		apply(&in)
+		if in.Key() == baseKey {
+			t.Fatalf("%s does not affect the cache key", name)
+		}
+	}
+	if base.Key() != baseKey {
+		t.Fatal("key generation is not deterministic")
+	}
+	// max_results <= 0 normalises onto the default entry, which is only safe
+	// because the API now rejects 0 outright.
+	zero := base
+	zero.MaxResults = 0
+	if zero.Key() != baseKey {
+		t.Fatal("max_results 0 must normalise onto the default entry")
+	}
+}

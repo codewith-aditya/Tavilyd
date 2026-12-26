@@ -192,7 +192,7 @@ func (f *HTTPFetcher) do(ctx context.Context, target *security.Target, forceProx
 		res.err = err
 		return res
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
 	if dl, ok := ctx.Deadline(); ok {
 		_ = conn.SetDeadline(dl)
@@ -239,7 +239,7 @@ func (f *HTTPFetcher) do(ctx context.Context, target *security.Target, forceProx
 		res.err = fmt.Errorf("read response: %w", err)
 		return res
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if loc := resp.Header.Get("Location"); isRedirect(resp.StatusCode) && loc != "" {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 32<<10))

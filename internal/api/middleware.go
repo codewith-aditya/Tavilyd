@@ -5,7 +5,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"log/slog"
+	"net"
 	"net/http"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -28,7 +30,7 @@ const (
 func RequestIDMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id := strings.TrimSpace(r.Header.Get("X-Request-ID"))
-		if id == "" || len(id) > 128 {
+		if id == "" || len(id) > 128 || !safeRequestID(id) {
 			id = uuid.NewString()
 		}
 		ctx := context.WithValue(r.Context(), ctxRequestID, id)
@@ -65,7 +67,10 @@ func RecoverMiddleware(log *slog.Logger) func(http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			defer func() {
 				if rec := recover(); rec != nil {
-					log.Error("panic recovered", "panic", rec, "path", r.URL.Path, "request_id", RequestID(r.Context()))
+					// Without the stack a recovered panic is undebuggable.
+					log.Error("panic recovered", "panic", rec, "path", r.URL.Path,
+						"route", r.Pattern, "method", r.Method, "request_id", RequestID(r.Context()),
+						"outcome", "panic", "stack", string(debug.Stack()))
 					writeError(w, r, Errorf(http.StatusInternalServerError, "Internal server error"))
 				}
 			}()
@@ -110,6 +115,11 @@ func (s *statusRecorder) Write(b []byte) (int, error) {
 }
 
 // Flush forwards flushes (needed if streaming is added later).
+// Unwrap lets http.ResponseController reach the real writer. Without it the
+// deadline control used by SSE handlers fails with ErrNotSupported, because every
+// wrapper in the chain would hide it.
+func (s *statusRecorder) Unwrap() http.ResponseWriter { return s.ResponseWriter }
+
 func (s *statusRecorder) Flush() {
 	if f, ok := s.ResponseWriter.(http.Flusher); ok {
 		f.Flush()
@@ -117,7 +127,11 @@ func (s *statusRecorder) Flush() {
 }
 
 // AccessLogMiddleware logs one structured line per request and feeds metrics.
-func AccessLogMiddleware(log *slog.Logger, m *observability.Metrics) func(http.Handler) http.Handler {
+//
+// routeOf resolves the matched pattern: the mux stores it on the request copy it
+// hands to the handler, so reading r.Pattern here would print "unmatched" for
+// every request and mislabel every metric series.
+func AccessLogMiddleware(log *slog.Logger, m *observability.Metrics, routeOf func(*http.Request) string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			start := time.Now()
@@ -134,13 +148,17 @@ func AccessLogMiddleware(log *slog.Logger, m *observability.Metrics) func(http.H
 			if rec.status == 0 {
 				rec.status = http.StatusOK
 			}
-			route := r.Pattern
+			route := ""
+			if routeOf != nil {
+				route = routeOf(r)
+			}
 			if route == "" {
 				route = "unmatched"
 			}
 			fields := []any{
 				"request_id", RequestID(r.Context()), "route", route, "method", r.Method,
-				"status", rec.status, "bytes", rec.bytes, "duration_ms", dur.Milliseconds(),
+				"status", rec.status, "outcome", outcomeOf(rec.status),
+				"bytes", rec.bytes, "duration_ms", dur.Milliseconds(),
 			}
 			if sid := strings.TrimSpace(r.Header.Get("X-Session-Id")); sid != "" {
 				sum := sha256.Sum256([]byte(sid))
@@ -162,11 +180,7 @@ func RateLimitMiddleware(limiter *security.RateLimiter, m *observability.Metrics
 				next.ServeHTTP(w, r)
 				return
 			}
-			key := bearerToken(r)
-			if key == "" {
-				key = "anonymous"
-			}
-			ok, retry := limiter.Allow(key)
+			ok, retry := limiter.Allow(rateLimitKey(r))
 			if !ok {
 				if m != nil {
 					m.RateLimited.Inc()
@@ -182,6 +196,60 @@ func RateLimitMiddleware(limiter *security.RateLimiter, m *observability.Metrics
 
 func isHealthPath(p string) bool {
 	return p == "/health" || p == "/livez" || p == "/readyz"
+}
+
+// outcomeOf classifies a response for grepping. One request id plus an outcome
+// label beats separate "success id"/"error id" values: the id is assigned before
+// the outcome is known, and a caller can only ever quote the one id it got.
+func outcomeOf(status int) string {
+	switch {
+	case status >= 500:
+		return "server_error"
+	case status >= 400:
+		return "client_error"
+	default:
+		return "ok"
+	}
+}
+
+// safeRequestID accepts only characters that survive a log shipper, a shell and
+// a grep: the id arrives from the client and must not smuggle newlines or
+// terminal escapes into the logs.
+func safeRequestID(id string) bool {
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+		case c == '-', c == '_', c == '.', c == ':':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// rateLimitKey names the bucket. The credential is only used when
+// APIKeyContextMiddleware already verified it: an unverified Authorization
+// header is attacker-controlled, and naming buckets after it let a client mint
+// unlimited quota and grow the bucket map without bound. Everything else shares
+// one bucket per peer address.
+func rateLimitKey(r *http.Request) string {
+	if key := APIKeyFromContext(r.Context()); key != "" && key != "anonymous" {
+		sum := sha256.Sum256([]byte(key))
+		return "key:" + hex.EncodeToString(sum[:8])
+	}
+	return "ip:" + clientHost(r)
+}
+
+// clientHost is the peer address without the port. Forwarding headers are
+// deliberately ignored: they are client-controlled unless a trusted proxy
+// rewrites them, which this service does not assume.
+func clientHost(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return strings.TrimSuffix(host, ".")
 }
 
 // bearerToken extracts "Authorization: Bearer <key>" or X-API-Key.

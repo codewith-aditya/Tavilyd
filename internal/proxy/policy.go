@@ -206,7 +206,6 @@ type hostMemory struct {
 	mu      sync.Mutex
 	ttl     time.Duration
 	entries map[string]memEntry
-	now     func() time.Time
 }
 
 func (h *hostMemory) preferProxy(host string, now time.Time) bool {

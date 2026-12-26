@@ -17,9 +17,9 @@ type Span struct {
 }
 
 const (
-	lookback = 240
+	lookback  = 240
 	lookahead = 240
-	joiner   = "\n\n[...]\n\n"
+	joiner    = "\n\n[...]\n\n"
 )
 
 // Assemble merges overlapping/adjacent spans, expands them to sentence

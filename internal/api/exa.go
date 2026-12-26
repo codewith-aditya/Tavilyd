@@ -321,7 +321,6 @@ func (s *Server) HandleExaContents(w http.ResponseWriter, r *http.Request) {
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(max(1, s.cfg.FetchConcurrency))
 	for i, u := range urls {
-		i, u := i, u
 		g.Go(func() error {
 			art, _, err := s.extractor.FetchPage(gctx, u, "basic", true)
 			if err != nil {

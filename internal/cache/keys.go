@@ -27,7 +27,16 @@ type SearchKeyInput struct {
 	StartDate          string   `json:"start,omitempty"`
 	EndDate            string   `json:"end,omitempty"`
 	MaxAgeHours        *int     `json:"maxage,omitempty"`
-	CacheVersion       string   `json:"v,omitempty"`
+	// These change the response shape or the candidate set, so they are part of
+	// the identity: one caller's filtered result must never be served to another.
+	IncludeFavicon        bool   `json:"fav,omitempty"`
+	IncludePublishedDate  bool   `json:"pub,omitempty"`
+	FilterByPublishedDate bool   `json:"pubf,omitempty"`
+	Country               string `json:"ctry,omitempty"`
+	Language              string `json:"lang,omitempty"`
+	FilterByLanguage      bool   `json:"langf,omitempty"`
+	SafeSearch            bool   `json:"safe,omitempty"`
+	CacheVersion          string `json:"v,omitempty"`
 }
 
 // Normalize lowercases and canonicalizes every field so that semantically equal
