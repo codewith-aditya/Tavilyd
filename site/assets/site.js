@@ -124,13 +124,10 @@
     if (ts) ts.textContent = "checked " + new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
   }
 
-  // Where the API lives. Served by the API itself (nginx in front) the origin is
-  // the API, so the value stays empty; a static host such as GitHub Pages has no
-  // /health, so point it at the public deployment unless the page overrides it.
-  var API_BASE = window.ASTRA_API_BASE;
-  if (API_BASE === undefined) {
-    API_BASE = /\.github\.io$/.test(location.hostname) ? "https://astragpt.dev" : "";
-  }
+  // Where the API lives. Served by the API itself this stays empty (same origin);
+  // a purely static host has no /health, so it should set window.ASTRA_API_BASE
+  // before this script loads.
+  var API_BASE = window.ASTRA_API_BASE || "";
 
   function loadHealth() {
     if (!document.querySelector("[data-overall],[data-health-mini]")) return;

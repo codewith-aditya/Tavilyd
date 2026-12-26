@@ -15,11 +15,11 @@
   <a class="brand" href="../"><span class="logo"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 2.8 14 9l6.2 2-6.2 2-2 6.2-2-6.2L3.8 11 10 9l2-6.2Z" fill="currentColor"/><circle cx="18.6" cy="4.2" r="1.4" fill="currentColor" opacity=".65"/></svg></span><span>Astra Search</span></a>
   <nav class="nav-links" aria-label="Primary"><a href="../docs/">Docs</a><a href="../api/">API</a><a href="../mcp/">MCP</a><a href="../status/">Status</a></nav>
   <div class="nav-actions">
-    <a class="btn btn-ghost h36 github-link" href="https://github.com/codewith-aditya/astra-search" rel="noopener"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .7a11.3 11.3 0 0 0-3.6 22c.6.1.8-.2.8-.5v-1.8c-3.2.7-3.9-1.5-3.9-1.5-.5-1.3-1.3-1.6-1.3-1.6-1.1-.7.1-.7.1-.7 1.2.1 1.9 1.2 1.9 1.2 1 1.8 2.7 1.3 3.4 1 .1-.8.4-1.3.8-1.6-2.6-.3-5.3-1.3-5.3-5.8 0-1.3.5-2.3 1.2-3.2-.1-.3-.5-1.5.1-3.1 0 0 1-.3 3.2 1.2a11 11 0 0 1 5.8 0C17 4.2 18 4.5 18 4.5c.6 1.6.2 2.8.1 3.1.8.9 1.2 1.9 1.2 3.2 0 4.5-2.7 5.5-5.3 5.8.4.4.8 1.1.8 2.2v3.3c0 .3.2.6.8.5A11.3 11.3 0 0 0 12 .7Z"/></svg><span>GitHub</span></a>
+    <a class="btn btn-ghost h36 github-link" href="https://github.com/codewith-aditya/tavilyd" rel="noopener"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .7a11.3 11.3 0 0 0-3.6 22c.6.1.8-.2.8-.5v-1.8c-3.2.7-3.9-1.5-3.9-1.5-.5-1.3-1.3-1.6-1.3-1.6-1.1-.7.1-.7.1-.7 1.2.1 1.9 1.2 1.9 1.2 1 1.8 2.7 1.3 3.4 1 .1-.8.4-1.3.8-1.6-2.6-.3-5.3-1.3-5.3-5.8 0-1.3.5-2.3 1.2-3.2-.1-.3-.5-1.5.1-3.1 0 0 1-.3 3.2 1.2a11 11 0 0 1 5.8 0C17 4.2 18 4.5 18 4.5c.6 1.6.2 2.8.1 3.1.8.9 1.2 1.9 1.2 3.2 0 4.5-2.7 5.5-5.3 5.8.4.4.8 1.1.8 2.2v3.3c0 .3.2.6.8.5A11.3 11.3 0 0 0 12 .7Z"/></svg><span>GitHub</span></a>
     <a class="btn btn-primary h36" href="../docs/">Get started</a>
   </div>
 </header>
-<main><section style="padding:150px 0 56px"><div class="container"><div class="eyebrow">Legal</div><h1 style="font-size:56px">Privacy <span class="accent">policy.</span></h1><p class="lead" style="margin-top:18px">Plain-language policy for the hosted astragpt.dev service. The self-hosted software is MIT-licensed; your deployment's policy may differ.</p><p class="muted" style="margin-top:12px;font:400 12px/1.5 var(--mono)">Last updated: 28 November 2026</p></div></section>
+<main><section style="padding:150px 0 56px"><div class="container"><div class="eyebrow">Legal</div><h1 style="font-size:56px">Privacy <span class="accent">policy.</span></h1><p class="lead" style="margin-top:18px">Plain-language policy for the hosted hosted service. The self-hosted software is MIT-licensed; your deployment's policy may differ.</p><p class="muted" style="margin-top:12px;font:400 12px/1.5 var(--mono)">Last updated: 28 November 2026</p></div></section>
 <section style="padding-top:0"><div class="container prose">
 <h2>What we collect</h2>
 <p>For each API request we record metadata needed to operate the service: request id, endpoint, HTTP status, latency, timestamp, key identity, IP address, user agent, and usage counters (requests, credits, approximate tokens). For MCP, the same API metadata applies.</p>
@@ -30,24 +30,24 @@
 <h2>Retention</h2>
 <ul><li>Usage counters and credit metadata: until account deletion or operator rotation.</li><li>Search/page caches: 15 minutes / 24 hours, with a 5-minute negative cache.</li><li>Feedback records: 30 days.</li><li>Server logs: short operational retention, rotated by the operator.</li></ul>
 <h2>Security</h2>
-<p>API keys are secret; do not publish them. Keys are compared in constant time and are never written to logs. The API enforces SSRF protections on outbound fetches. Report vulnerabilities through the <a href="https://github.com/codewith-aditya/astra-search/security/advisories/new" rel="noopener">GitHub security advisory</a>, not a public issue.</p>
+<p>API keys are secret; do not publish them. Keys are compared in constant time and are never written to logs. The API enforces SSRF protections on outbound fetches. Report vulnerabilities through the <a href="https://github.com/codewith-aditya/tavilyd/security/advisories/new" rel="noopener">GitHub security advisory</a>, not a public issue.</p>
 <h2>Your choices</h2>
 <p>You can request deletion of your key and associated usage counters by contacting the operator through the repository. Self-hosting removes the hosted service from the data path entirely.</p>
 <h2>Contact</h2>
-<p>Repository: <a href="https://github.com/codewith-aditya/astra-search" rel="noopener">github.com/codewith-aditya/astra-search</a>. This policy is a project document, not legal advice; have counsel review it before relying on it for a regulated workload.</p>
+<p>Repository: <a href="https://github.com/codewith-aditya/tavilyd" rel="noopener">github.com/codewith-aditya/tavilyd</a>. This policy is a project document, not legal advice; have counsel review it before relying on it for a regulated workload.</p>
 </div></section></main>
 <footer><div class="container">
   <div class="foot-grid">
     <div class="foot foot-brand">
       <a class="brand" href="../"><span class="logo"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 2.8 14 9l6.2 2-6.2 2-2 6.2-2-6.2L3.8 11 10 9l2-6.2Z" fill="currentColor"/><circle cx="18.6" cy="4.2" r="1.4" fill="currentColor" opacity=".65"/></svg></span><span>Astra Search</span></a>
       <p>Self-hosted, Tavily-compatible search and extraction for AI agents. Independent open-source project, not affiliated with Tavily or Exa.</p>
-      <p style="margin-top:12px"><a class="github-link" href="https://github.com/codewith-aditya/astra-search" rel="noopener"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .7a11.3 11.3 0 0 0-3.6 22c.6.1.8-.2.8-.5v-1.8c-3.2.7-3.9-1.5-3.9-1.5-.5-1.3-1.3-1.6-1.3-1.6-1.1-.7.1-.7.1-.7 1.2.1 1.9 1.2 1.9 1.2 1 1.8 2.7 1.3 3.4 1 .1-.8.4-1.3.8-1.6-2.6-.3-5.3-1.3-5.3-5.8 0-1.3.5-2.3 1.2-3.2-.1-.3-.5-1.5.1-3.1 0 0 1-.3 3.2 1.2a11 11 0 0 1 5.8 0C17 4.2 18 4.5 18 4.5c.6 1.6.2 2.8.1 3.1.8.9 1.2 1.9 1.2 3.2 0 4.5-2.7 5.5-5.3 5.8.4.4.8 1.1.8 2.2v3.3c0 .3.2.6.8.5A11.3 11.3 0 0 0 12 .7Z"/></svg> github.com/codewith-aditya/astra-search</a></p>
+      <p style="margin-top:12px"><a class="github-link" href="https://github.com/codewith-aditya/tavilyd" rel="noopener"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .7a11.3 11.3 0 0 0-3.6 22c.6.1.8-.2.8-.5v-1.8c-3.2.7-3.9-1.5-3.9-1.5-.5-1.3-1.3-1.6-1.3-1.6-1.1-.7.1-.7.1-.7 1.2.1 1.9 1.2 1.9 1.2 1 1.8 2.7 1.3 3.4 1 .1-.8.4-1.3.8-1.6-2.6-.3-5.3-1.3-5.3-5.8 0-1.3.5-2.3 1.2-3.2-.1-.3-.5-1.5.1-3.1 0 0 1-.3 3.2 1.2a11 11 0 0 1 5.8 0C17 4.2 18 4.5 18 4.5c.6 1.6.2 2.8.1 3.1.8.9 1.2 1.9 1.2 3.2 0 4.5-2.7 5.5-5.3 5.8.4.4.8 1.1.8 2.2v3.3c0 .3.2.6.8.5A11.3 11.3 0 0 0 12 .7Z"/></svg> github.com/codewith-aditya/tavilyd</a></p>
     </div>
     <div class="foot"><h4>Product</h4><a href="../docs/">Documentation</a><a href="../api/">API reference</a><a href="../mcp/">MCP server</a><a href="../status/">Live status</a></div>
-    <div class="foot"><h4>Project</h4><a href="https://github.com/codewith-aditya/astra-search" rel="noopener">GitHub</a><a href="https://github.com/codewith-aditya/astra-search/releases/tag/v1.0.0" rel="noopener">v1.0.0 release</a><a href="https://github.com/codewith-aditya/astra-search/blob/release/v1/BENCHMARKS.md" rel="noopener">Benchmarks</a><a href="https://github.com/codewith-aditya/astra-search/blob/release/v1/SECURITY.md" rel="noopener">Security</a></div>
-    <div class="foot"><h4>Legal</h4><a href="../privacy/">Privacy</a><a href="../terms/">Terms</a><a href="https://github.com/codewith-aditya/astra-search/blob/release/v1/LICENSE" rel="noopener">MIT license</a></div>
+    <div class="foot"><h4>Project</h4><a href="https://github.com/codewith-aditya/tavilyd" rel="noopener">GitHub</a><a href="https://github.com/codewith-aditya/tavilyd/releases/tag/v1.0.0" rel="noopener">v1.0.0 release</a><a href="https://github.com/codewith-aditya/tavilyd/blob/release/v1/BENCHMARKS.md" rel="noopener">Benchmarks</a><a href="https://github.com/codewith-aditya/tavilyd/blob/release/v1/SECURITY.md" rel="noopener">Security</a></div>
+    <div class="foot"><h4>Legal</h4><a href="../privacy/">Privacy</a><a href="../terms/">Terms</a><a href="https://github.com/codewith-aditya/tavilyd/blob/release/v1/LICENSE" rel="noopener">MIT license</a></div>
   </div>
-  <div class="foot-bottom"><span>© 2026 Astra Search · astragpt.dev</span><span><a href="https://astragpt.dev/health">raw /health</a> · <a href="https://astragpt.dev/livez">/livez</a> · <a href="https://astragpt.dev/readyz">/readyz</a></span></div>
+  <div class="foot-bottom"><span>© 2026 Astra Search</span><span><a href="https://github.com/codewith-aditya/tavilyd" rel="noopener">Source</a> · <a href="../docs/">Docs</a></span></div>
 </div></footer>
 <script src="../assets/site.js?v=5"></script>
 </body>

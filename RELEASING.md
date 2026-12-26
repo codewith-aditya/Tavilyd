@@ -8,7 +8,7 @@ they are kept apart.
 
 The working copy this bundle was assembled from has its own git history (one
 `baseline` commit), which is **unrelated** to the history of
-`github.com/codewith-aditya/astra-search`. Do not `git push --force` it: that would
+`github.com/codewith-aditya/tavilyd`. Do not `git push --force` it: that would
 rewrite the remote branch and drop its history.
 
 Instead, replay the tree onto the real history. The bundle is a strict superset
@@ -17,7 +17,7 @@ only adds and modifies:
 
 ```bash
 cd /tmp
-git clone git@github.com:codewith-aditya/astra-search.git tavilyd-push
+git clone git@github.com:codewith-aditya/tavilyd.git tavilyd-push
 cd tavilyd-push
 git checkout release/v1
 
@@ -105,8 +105,8 @@ so a local run is a real rehearsal.
 ```bash
 TAG=v1.0.1
 OS=linux; ARCH=amd64
-curl -LO "https://github.com/codewith-aditya/astra-search/releases/download/$TAG/tavilyd_${TAG#v}_${OS}_${ARCH}.tar.gz"
-curl -LO "https://github.com/codewith-aditya/astra-search/releases/download/$TAG/checksums.txt"
+curl -LO "https://github.com/codewith-aditya/tavilyd/releases/download/$TAG/tavilyd_${TAG#v}_${OS}_${ARCH}.tar.gz"
+curl -LO "https://github.com/codewith-aditya/tavilyd/releases/download/$TAG/checksums.txt"
 sha256sum -c checksums.txt --ignore-missing
 tar -xzf "tavilyd_${TAG#v}_${OS}_${ARCH}.tar.gz"
 ./tavilyd_${TAG#v}_${OS}_${ARCH}/tavilyd   # prints the version at startup
@@ -116,14 +116,14 @@ tar -xzf "tavilyd_${TAG#v}_${OS}_${ARCH}.tar.gz"
 
 ```bash
 VERSION=1.0.1
-docker pull ghcr.io/codewith-aditya/astra-search:$VERSION
-docker pull ghcr.io/codewith-aditya/astra-search-proxyrelay:$VERSION
-docker pull ghcr.io/codewith-aditya/astra-search-mcp:$VERSION
+docker pull ghcr.io/codewith-aditya/tavilyd:$VERSION
+docker pull ghcr.io/codewith-aditya/tavilyd-proxyrelay:$VERSION
+docker pull ghcr.io/codewith-aditya/tavilyd-mcp:$VERSION
 
-docker run --rm -p 8080:8080 --env-file .env ghcr.io/codewith-aditya/astra-search:$VERSION
+docker run --rm -p 8080:8080 --env-file .env ghcr.io/codewith-aditya/tavilyd:$VERSION
 
 # MCP adapter in streamable-HTTP mode (it talks to the API above)
-docker run --rm -p 8090:8090   -e MCP_API_URL=http://host.docker.internal:8080 -e MCP_API_KEY=$API_KEY   ghcr.io/codewith-aditya/astra-search-mcp:$VERSION
+docker run --rm -p 8090:8090   -e MCP_API_URL=http://host.docker.internal:8080 -e MCP_API_KEY=$API_KEY   ghcr.io/codewith-aditya/tavilyd-mcp:$VERSION
 ```
 
 The MCP image defaults to `-http :8090`; pass `-` arguments to run it over stdio
