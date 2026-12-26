@@ -147,7 +147,7 @@ cancels the job, so a dead peer cannot pin a worker.
 | `POST /exa/contents` | Exa content request mapped onto the local extractor |
 | `POST /map` | discovery + URL extraction, no page bodies |
 | `POST /crawl` | bounded BFS from a root URL, depth/page caps |
-| `POST /research` | queued job, Qwen plan/search/read/reflect/write, Redis store, SSE |
+| `POST /research` | queued job in a Redis backlog owned by the accepting replica, Qwen plan/search/read/reflect/write, Redis store, SSE |
 | `GET /research/{id}` | 202 while pending, 200 when done/failed |
 | `POST /keys`, `GET /keys`, `DELETE /keys/{id}` | managed keys in a Redis hash; mounted only when `ADMIN_KEY` is set, guarded by it, plaintext returned once |
 | `GET /usage` | per-key counters; `?period=` selects a window, `?format=csv` (+ `from`/`to`) exports an invoice |
@@ -353,6 +353,10 @@ duplicates are collapsed in-process with `singleflight` before the handler runs.
   configured limit. `RATE_LIMIT_BACKEND=redis` removes that for the request rate
   (one shared token bucket, fail-open on a Redis outage); the per-caller crawl/map
   cap is still per process and is the remaining piece of the same work item.
+- The research backlog is per replica, not a single shared stream. That keeps the SSE
+  subscriber and its worker in one process; the cost is that a job waits for its own
+  replica unless that replica dies, at which point a sibling adopts it after roughly
+  half a minute. A shared stream would start jobs faster and break streaming.
 - Managed keys live in Redis, which is a cache. Losing that instance loses the key
   records (a Redis restart with persistence loses nothing); Postgres as the system
   of record for identity is the roadmap item that fixes it.

@@ -20,7 +20,10 @@ type Manager struct {
 	store *Store
 	log   *slog.Logger
 
-	queue  chan *Job
+	// queue is the backlog. In production it is Redis (ReplicaQueue), so ids
+	// survive a restart and a sibling can take them over; the in-process version is
+	// what a manager built without one gets, which keeps tests dependency-free.
+	queue  Queue
 	mu     sync.Mutex
 	active map[string]*activeJob
 	jobs   map[string]*Job
@@ -43,7 +46,7 @@ type activeJob struct {
 func NewManager(cfg *config.Config, client *llm.Client, tools Tools, store *Store, log *slog.Logger) *Manager {
 	return &Manager{
 		cfg: cfg, llm: client, tools: tools, store: store, log: log,
-		queue:    make(chan *Job, cfg.ResearchQueue),
+		queue:    NewMemQueue(cfg.ResearchQueue),
 		active:   make(map[string]*activeJob),
 		jobs:     make(map[string]*Job),
 		finished: make(map[string]time.Time),
@@ -52,7 +55,18 @@ func NewManager(cfg *config.Config, client *llm.Client, tools Tools, store *Stor
 	}
 }
 
-// Start launches the worker pool and the job sweeper.
+// UseQueue replaces the in-process backlog with a shared one. It must be called
+// before Start: the worker loop captures the queue when it launches, and swapping it
+// under a running pool would strand whatever the old one still holds.
+func (m *Manager) UseQueue(q Queue) {
+	if q == nil {
+		return
+	}
+	m.queue = q
+}
+
+// Start launches the worker pool, the job sweeper and - when the backlog is shared -
+// the liveness heartbeat and the reclaim supervisor.
 func (m *Manager) Start(parent context.Context) {
 	m.root, m.cancel = context.WithCancel(parent)
 	for i := 0; i < m.cfg.ResearchWorkers; i++ {
@@ -61,15 +75,31 @@ func (m *Manager) Start(parent context.Context) {
 	}
 	m.wg.Add(1)
 	go m.sweeper()
+	if q, ok := m.queue.(*ReplicaQueue); ok {
+		m.wg.Add(1)
+		go m.heartbeat(q)
+		m.wg.Add(1)
+		go m.reclaimer(q)
+	}
 }
 
-// Close stops the worker pool and the sweeper. Jobs still sitting in the queue
-// keep their pending status and are only bounded by the store's TTL.
+// Close stops the worker pool, the sweeper and the queue supervisors.
+//
+// A shared backlog is left in place on purpose: the ids belong to this replica's
+// list, and a restart with the same REPLICA_ID drains them immediately. The liveness
+// key is deleted first, so a sibling reclaims the list right away instead of waiting
+// out the TTL.
 func (m *Manager) Close() {
 	if m.cancel != nil {
 		m.cancel()
 	}
 	m.wg.Wait()
+	if q, ok := m.queue.(*ReplicaQueue); ok {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = q.Dead(ctx)
+		cancel()
+		_ = q.Close()
+	}
 }
 
 // Create registers a job and subscribes to its events (stream mode).
@@ -111,26 +141,38 @@ func (m *Manager) Create(ctx context.Context, job *Job) (<-chan Event, func(), e
 		m.mu.Unlock()
 	}
 
-	select {
-	case m.queue <- job:
-		return ch, unsub, nil
-	default:
+	// The id goes to the backlog after the job is stored: a worker that pops it
+	// reads the job back from the store, so the store write has to be visible first.
+	if err := m.queue.Push(ctx, job.ID); err != nil {
 		unsub()
 		m.mu.Lock()
 		m.counts[job.Key]--
 		delete(m.jobs, job.ID)
 		m.mu.Unlock()
-		return nil, nil, ErrBusy
+		if errors.Is(err, ErrBusy) {
+			return nil, nil, ErrBusy
+		}
+		return nil, nil, ErrUnavailable
 	}
+	return ch, unsub, nil
 }
 
-// Cancel aborts a running job (client disconnect).
+// Cancel aborts a job: a running one is cancelled, a queued one is removed from the
+// backlog. Cancelling a job that another replica owns is out of scope - the id is not
+// in this replica's list, and reaching into a sibling's list would need a lock the
+// queue does not have.
 func (m *Manager) Cancel(id string) {
 	m.mu.Lock()
 	aj := m.active[id]
 	m.mu.Unlock()
 	if aj != nil && aj.cancel != nil {
 		aj.cancel()
+		return
+	}
+	if m.queue != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		_ = m.queue.Remove(ctx, id)
+		cancel()
 	}
 }
 
@@ -161,17 +203,122 @@ func (m *Manager) Get(ctx context.Context, id string) (*Job, error) {
 	return m.store.Get(ctx, id)
 }
 
+// worker drains the backlog one id at a time.
+//
+// The queue carries ids, not jobs: that is what makes it durable across a restart and
+// shareable between replicas. The job itself comes back from the store, which also
+// tells the worker whether the job still needs running - a reclaimed id can belong to
+// a job that finished before its owner died.
 func (m *Manager) worker(n int) {
 	defer m.wg.Done()
+	_ = n // retained in the signature: the id shows up in goroutine dumps
 	for {
 		select {
 		case <-m.root.Done():
 			return
-		case job, ok := <-m.queue:
-			if !ok {
+		default:
+		}
+		id, err := m.queue.Pop(m.root, popBlockDuration)
+		if err != nil {
+			if m.root.Err() != nil {
 				return
 			}
-			m.run(job)
+			if m.log != nil {
+				m.log.Warn("research queue unavailable, retrying", "error", err)
+			}
+			// Back off rather than spin on a Redis that is refusing connections.
+			select {
+			case <-m.root.Done():
+				return
+			case <-time.After(time.Second):
+			}
+			continue
+		}
+		if id == "" {
+			continue // nothing waiting; Pop already spent the block window
+		}
+		job, jerr := m.loadQueued(m.root, id)
+		if jerr != nil {
+			if m.log != nil && m.root.Err() == nil {
+				m.log.Warn("research job could not be loaded from the store", "job", id, "error", jerr)
+			}
+			continue
+		}
+		if job == nil {
+			// Terminal or expired: retire the id so it cannot be reclaimed for ever.
+			_ = m.queue.Ack(m.root, id)
+			continue
+		}
+		m.run(job)
+		_ = m.queue.Ack(m.root, id)
+	}
+}
+
+// loadQueued reads a job back from the store, registering it in the live view.
+//
+// A nil job with a nil error means "nothing to do": the record expired, or it is
+// already finished and this id is a leftover from a reclaim.
+func (m *Manager) loadQueued(ctx context.Context, id string) (*Job, error) {
+	if m.store == nil {
+		return nil, ErrNotFound
+	}
+	job, err := m.store.Get(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if job == nil {
+		return nil, nil
+	}
+	if terminal(job.Status) {
+		return nil, nil
+	}
+	m.mu.Lock()
+	if _, running := m.active[id]; running {
+		m.mu.Unlock()
+		return nil, nil
+	}
+	m.jobs[id] = job
+	// A reclaimed job was counted on the replica that accepted it, so this count can
+	// go negative from this process's point of view. The per-key admission check only
+	// needs an upper bound, and the run path clamps at zero.
+	m.counts[job.Key]++
+	m.mu.Unlock()
+	return job, nil
+}
+
+// heartbeat keeps this replica's liveness key fresh while the process is up.
+func (m *Manager) heartbeat(q *ReplicaQueue) {
+	defer m.wg.Done()
+	t := time.NewTicker(heartbeatEvery)
+	defer t.Stop()
+	// The first beat is immediate: a replica that just started must not look dead to
+	// a sibling that happens to reclaim at the same moment.
+	_ = q.Heartbeat(m.root)
+	for {
+		select {
+		case <-m.root.Done():
+			return
+		case <-t.C:
+			if err := q.Heartbeat(m.root); err != nil && m.log != nil {
+				m.log.Warn("research queue heartbeat failed", "error", err)
+			}
+		}
+	}
+}
+
+// reclaimer adopts the backlog of replicas whose liveness key expired.
+func (m *Manager) reclaimer(q *ReplicaQueue) {
+	defer m.wg.Done()
+	t := time.NewTicker(reclaimEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-m.root.Done():
+			return
+		case <-t.C:
+			if _, err := q.Reclaim(m.root); err != nil && m.log != nil && m.root.Err() == nil {
+				m.log.Warn("research queue reclaim failed", "error", err)
+			}
 		}
 	}
 }

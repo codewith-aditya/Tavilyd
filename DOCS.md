@@ -415,6 +415,27 @@ if the heartbeat write fails the job is cancelled. Behind nginx, set
 `proxy_buffering off` and `proxy_read_timeout 600s` for `/research` or the proxy
 will buffer or cut the stream.
 
+### Queue durability
+
+The research backlog lives in Redis, not in the process
+(`research:q:v1:<replica>`, with in-flight ids in `research:proc:v1:<replica>`):
+
+- **A restart does not lose queued work.** The ids are still in this replica's list,
+  and the worker drains them as soon as it starts.
+- **A dead replica's work is adopted.** Every replica refreshes
+  `research:alive:v1:<replica>` (TTL 15s, every 5s). A supervisor looks every 10s for
+  lists whose owner key expired and moves both the queued *and* the in-flight ids into
+  its own list, so a job that was running when its replica died is finished by a
+  sibling - usually within half a minute. `LMOVE` is atomic per id, so two supervisors
+  split the backlog instead of running the same job twice.
+- **Execution stays on the replica that accepted the request** while that replica is
+  alive, because the SSE subscriber lives there. After a failover the stream is gone
+  with its replica; `GET /research/{id}` keeps working (the job is in the store) and
+  reports the final result.
+- `REPLICA_ID` names the replica and must stay stable across restarts. `RESEARCH_QUEUE`
+  caps the backlog **per replica**. Cancelling a job that is still queued only works
+  on the replica that owns it.
+
 ### Job retention
 
 `RESEARCH_RESULT_TTL` expires the Redis copy of a job, not the Go heap:

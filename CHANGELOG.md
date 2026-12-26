@@ -47,6 +47,16 @@ All notable changes to this project. The format follows
 
 ### Added
 
+- **The research queue survives a restart and a dead replica.** The backlog moved from
+  an in-process channel to Redis, one list per replica
+  (`research:q:v1:<replica>`), with in-flight ids in a processing list and a 15s
+  liveness key. `Pop` is a single `BLMOVE`, so a worker that dies mid-run leaves the
+  job recoverable instead of stranded in `in_progress`; a supervisor adopts both lists
+  of any replica whose liveness key expired, atomically per id. New `REPLICA_ID`
+  (default derived from hostname and address, and it must be stable across restarts).
+  Execution stays on the replica that accepted the request while it lives, because the
+  SSE subscriber does; after a failover `GET /research/{id}` reports the result.
+
 - **Optional shared rate limiting (`RATE_LIMIT_BACKEND=redis`).** The token bucket
   can live in Redis, so two replicas enforce one limit instead of two. Same
   algorithm and headers as the local bucket; the difference is that `rps` is now a

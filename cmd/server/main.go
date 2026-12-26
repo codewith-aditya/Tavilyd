@@ -211,9 +211,19 @@ func run() error {
 		}
 		tools := &research.LiveTools{Searcher: searcher, Extractor: extractor, Scorer: scorer, Chunker: chunker}
 		researchMgr = research.NewManager(cfg, llmClient, tools, store, log)
+		// The backlog lives in Redis so a restart does not lose queued work and a
+		// sibling can adopt it when this replica dies. Without this call the manager
+		// falls back to the in-process queue, which is the old single-replica
+		// behaviour and is what a test build gets.
+		queue, qerr := research.NewReplicaQueue(cfg.RedisURL, replicaID(cfg), cfg.ResearchQueue, log)
+		if qerr != nil {
+			return fmt.Errorf("research queue: %w", qerr)
+		}
+		researchMgr.UseQueue(queue)
 		researchMgr.Start(context.Background())
 		defer researchMgr.Close()
-		log.Info("research enabled", "model", cfg.LLMModel, "workers", cfg.ResearchWorkers)
+		log.Info("research enabled", "model", cfg.LLMModel, "workers", cfg.ResearchWorkers,
+			"queue", "redis", "replica", queue.ID())
 	}
 
 	deps := api.Deps{
@@ -498,4 +508,20 @@ func internalClient(timeout time.Duration, perHost int) *http.Client {
 		}).DialContext,
 	}
 	return &http.Client{Transport: tr, Timeout: timeout}
+}
+
+// replicaID names this process in the shared research queue.
+//
+// It must survive a restart, or the backlog this replica is holding looks orphaned to
+// its siblings. REPLICA_ID wins; otherwise hostname plus the listen address is stable
+// per container and unique per process on one host.
+func replicaID(cfg *config.Config) string {
+	if id := strings.TrimSpace(cfg.ReplicaID); id != "" {
+		return id
+	}
+	host, err := os.Hostname()
+	if err != nil || host == "" {
+		host = "replica"
+	}
+	return host + "-" + strings.ReplaceAll(cfg.Addr, ":", "_")
 }

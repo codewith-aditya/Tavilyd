@@ -578,6 +578,7 @@ defaults. Highlights:
 | `NEGATIVE_CACHE_TTL` | `5m` | failed-page cache |
 | `LRU_ENTRIES` | `2000` | in-process entries in front of Redis |
 | `RESEARCH_JOB_TTL` | `30m` | evict finished research jobs from the in-process map; 0 disables |
+| `REPLICA_ID` | derived | name of this process in the shared research queue; must be stable across restarts |
 | `RESEARCH_MAX_JOBS` | `500` | cap on in-process jobs, oldest finished dropped first; 0 disables |
 | `SEARXNG_CANDIDATE_PAD` | `8` | extra candidates fetched |
 | `FETCH_CONCURRENCY` | `12` | concurrent page fetches |

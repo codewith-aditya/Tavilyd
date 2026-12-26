@@ -164,7 +164,8 @@ startup. Defaults from `internal/config/config.go` plus compose-only vars.
 | `RESEARCH_MAX_PAGES_PRO` | `20` |
 | `RESEARCH_MAX_TOKENS_MINI` | `40000` |
 | `RESEARCH_MAX_TOKENS_PRO` | `120000` |
-| `RESEARCH_QUEUE` | `16` |
+| `REPLICA_ID` | `derived from hostname + addr` (must be stable across restarts) |
+| `RESEARCH_QUEUE` | `16` (backlog cap **per replica**) |
 | `RESEARCH_RESULT_TTL` | `24*h` |
 | `RESEARCH_WORKERS` | `2` |
 | `SEARXNG_BREAKER_INTERVAL` | `30*s` |
@@ -333,6 +334,25 @@ CGO_ENABLED=1 CC=gcc go test -race ./internal/research/ ./internal/security/
 MSVC (`vcvars64.bat`) does **not** work: Go's cgo needs a gcc-compatible driver, not
 `cl.exe`. With mingw in place the whole suite runs under the detector in about the
 same time as without it.
+
+## Research queue
+
+- The backlog is Redis, not a channel: `research:q:v1:<replica>` (waiting ids),
+  `research:proc:v1:<replica>` (ids a worker owns), `research:alive:v1:<replica>`
+  (liveness, TTL 15s refreshed every 5s).
+- `Pop` is a single `BLMOVE` from backlog to processing list, so an id is always in
+  exactly one of them: a worker that dies mid-run leaves the job recoverable instead
+  of stranded in `in_progress`.
+- A supervisor on every replica reclaims, every 10s, the backlog *and* the processing
+  list of any replica whose liveness key expired. `LMOVE` is atomic per id, so two
+  supervisors cannot duplicate a job.
+- Execution is sticky to the replica that accepted the request while it is alive: the
+  SSE subscriber lives there. After failover, streaming is gone with its replica and
+  `GET /research/{id}` is the way to get the result.
+- `REPLICA_ID` must be stable across restarts (default: hostname + listen address);
+  a new id orphans the backlog the process was holding.
+- `Close` deletes the liveness key before exiting, so a graceful shutdown hands the
+  backlog over immediately instead of waiting out the TTL.
 
 ## Research job state and locking
 

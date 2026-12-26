@@ -132,6 +132,11 @@ type Config struct {
 	// 0 disables the cap. The counter is per process, so N replicas allow N times
 	// this number until the limiter moves into Redis.
 	KeyCrawlConcurrency int
+	// ReplicaID names this process in the shared research queue. It has to be stable
+	// across restarts: a replica that comes back under a new id finds its own backlog
+	// orphaned and waits for a sibling to adopt it. Empty means "derive it from the
+	// hostname and listen address".
+	ReplicaID string
 	// RateLimitBackend chooses where the token bucket lives. "local" keeps one
 	// bucket per process, which is exact and free on a single replica. "redis"
 	// shares one bucket across replicas, because two processes each allowing the
@@ -314,6 +319,7 @@ func LoadFrom(getenv func(string) string) (*Config, error) {
 		RateLimitBurst:      p.int("RATE_LIMIT_BURST", 20),
 		KeyCrawlConcurrency: p.int("KEY_CRAWL_CONCURRENCY", 2),
 		RateLimitBackend:    strings.ToLower(p.str("RATE_LIMIT_BACKEND", "local")),
+		ReplicaID:           p.str("REPLICA_ID", ""),
 		CreditLimit:         p.int("CREDIT_LIMIT", 0),
 		CreditLimitPeriod:   strings.ToLower(p.str("CREDIT_LIMIT_PERIOD", "all")),
 		CreditLimitMonthly:  p.int("CREDIT_LIMIT_MONTHLY", 0),
