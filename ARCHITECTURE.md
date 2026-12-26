@@ -7,6 +7,14 @@ the API publishes a port.
 
 ## Topology
 
+The deployment view — one edge, N replicas, shared services:
+
+<p align="center">
+  <img src="docs/assets/architecture.svg" alt="deployment topology: client, nginx edge, N api replicas, SearXNG, reranker, Chromium, Redis, Postgres" width="100%">
+</p>
+
+The request view — what happens inside one replica for a single search:
+
 ```mermaid
 flowchart TB
     client["Tavily SDK / LangChain / LlamaIndex / curl"]

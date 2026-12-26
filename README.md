@@ -153,28 +153,23 @@ choices behind them: [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Architecture
 
-```
-                       ┌──────────────┐
-   client ── TLS ──►   │  edge (nginx)│  least_conn · retries · SSE-friendly
-                       └──────┬───────┘
-              ┌───────────────┼────────────────┐
-        ┌─────▼─────┐   ┌─────▼─────┐    ┌─────▼─────┐
-        │  api #1   │   │  api #2   │    │  api #3   │   stateless-ish, share Redis
-        └─────┬─────┘   └─────┬─────┘    └─────┬─────┘
-              └───────────────┼────────────────┘
-        ┌──────────┬──────────┼───────────┬─────────────┐
-   ┌────▼────┐ ┌───▼────┐ ┌───▼────┐ ┌────▼─────┐ ┌─────▼──────┐
-   │ SearXNG │ │reranker│ │browser │ │  Redis   │ │ Postgres   │
-   │ discovery│ │  GPU   │ │Chromium│ │cache/queue│ │ keys(opt) │
-   └─────────┘ └────────┘ └────────┘ └──────────┘ └────────────┘
-```
+<p align="center">
+  <img src="docs/assets/architecture.svg" alt="tavilyd architecture: client → nginx edge → N api replicas → SearXNG, reranker, Chromium, Redis, Postgres" width="100%">
+</p>
 
-- **Shared in Redis**: keys (optional Postgres), rate-limit buckets, search cache, usage counters, idempotency
-  records, research jobs and the job queue.
-- **Per replica on purpose**: the search LRU, the per-caller crawl counter, the research backlog it owns. Each is
-  documented with its reason in [docs/SCALING.md](docs/SCALING.md).
-- **Two lifetimes, one process**: `SIGTERM` stops background components but not in-flight requests — those get the
-  drain window, then a second signal aborts.
+The request path is deliberately short: the edge terminates TLS and shares nothing, a replica does the search or the
+crawl and keeps no durable state, and everything that has to be agreed on between replicas lives in Redis (or in
+Postgres for identity).
+
+- **Shared in Redis**: rate-limit buckets, search cache, usage counters, idempotency records, research jobs and the
+  research queue. `KEY_STORE=postgres` moves key records to Postgres so a `FLUSHALL` cannot delete identity.
+- **Per replica on purpose**: the search LRU, the per-caller crawl counter, the research backlog it owns. Each is a
+  documented trade-off, not an oversight — [docs/SCALING.md](docs/SCALING.md) explains why and what failover looks
+  like.
+- **Two lifetimes, one process**: `SIGTERM` stops background components but not in-flight requests; those get the
+  drain window, and a second signal aborts them.
+
+Open the diagram on its own: [docs/assets/architecture.svg](docs/assets/architecture.svg).
 
 ---
 

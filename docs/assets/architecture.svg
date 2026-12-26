@@ -1,0 +1,133 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 640" width="1200" height="640" role="img"
+     aria-label="tavilyd architecture: client, nginx edge, N api replicas, and the shared services behind them">
+  <title>tavilyd architecture</title>
+  <style>
+    .bg{fill:#ffffff}
+    .card{fill:#F7F9FC;stroke:#D7DFE9;stroke-width:1.25}
+    .card-soft{fill:#FBFCFE;stroke:#D7DFE9;stroke-width:1.25;stroke-dasharray:6 5}
+    .accent{stroke:#0B7A3F;stroke-width:1.75}
+    .link{stroke:#9AA9BC;stroke-width:1.5;fill:none}
+    .link-strong{stroke:#0B7A3F;stroke-width:2.25;fill:none}
+    .t{fill:#0F172A;font-family:ui-sans-serif,system-ui,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
+    .mono{fill:#0F172A;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+    .mute{fill:#5B6B7F;font-family:ui-sans-serif,system-ui,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
+    .accent-text{fill:#0B7A3F;font-family:ui-sans-serif,system-ui,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
+    .pin{fill:#0B7A3F}
+    @media (prefers-color-scheme: dark){
+      .card{fill:#141C25;stroke:#26333F}
+      .card-soft{fill:#101821;stroke:#26333F}
+      .link{stroke:#4A5A6B}
+      .t{fill:#E7EEF8}
+      .mono{fill:#E7EEF8}
+      .mute{fill:#93A2B6}
+      .accent{stroke:#22C55E}
+      .link-strong{stroke:#22C55E}
+      .accent-text{fill:#22C55E}
+      .pin{fill:#22C55E}
+    }
+  </style>
+
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" class="pin"/>
+    </marker>
+    <marker id="arrow-mute" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#9AA9BC"/>
+    </marker>
+  </defs>
+
+  <!-- ── client ─────────────────────────────────────────────────────────── -->
+  <rect class="card" x="36" y="80" width="176" height="92" rx="14"/>
+  <text class="t" x="124" y="118" font-size="16" font-weight="600" text-anchor="middle">client</text>
+  <text class="mute" x="124" y="140" font-size="12" text-anchor="middle">SDK · agent · curl</text>
+
+  <!-- request arrow -->
+  <path class="link-strong" d="M212 126 H286" marker-end="url(#arrow)"/>
+  <text class="mono" x="249" y="116" font-size="11" text-anchor="middle">HTTPS</text>
+
+  <!-- ── edge ───────────────────────────────────────────────────────────── -->
+  <rect class="card" x="290" y="66" width="238" height="120" rx="14"/>
+  <rect class="card" x="290" y="66" width="238" height="8" rx="4" fill="#0B7A3F" stroke="none" opacity=".9"/>
+  <text class="t" x="309" y="100" font-size="16" font-weight="600">edge</text>
+  <text class="mono" x="309" y="122" font-size="11.5">nginx · least_conn</text>
+  <text class="mute" x="309" y="142" font-size="11.5">retries on 502/503 · SSE-safe</text>
+  <text class="mute" x="309" y="160" font-size="11.5">TLS · request id passthrough</text>
+
+  <!-- edge → api -->
+  <path class="link-strong" d="M528 126 H604" marker-end="url(#arrow)"/>
+  <text class="mono" x="566" y="116" font-size="11" text-anchor="middle">HTTP</text>
+
+  <!-- ── api replicas ───────────────────────────────────────────────────── -->
+  <rect class="card-soft" x="604" y="40" width="300" height="176" rx="16"/>
+  <text class="t" x="624" y="70" font-size="14" font-weight="600">api replicas</text>
+  <text class="mute" x="884" y="70" font-size="11.5" text-anchor="end">docker compose --scale api=N</text>
+
+  <rect class="card" x="624" y="84" width="260" height="34" rx="9"/>
+  <text class="mono" x="640" y="106" font-size="12">api #1</text>
+  <text class="mute" x="868" y="106" font-size="11" text-anchor="end">search · extract · crawl</text>
+
+  <rect class="card" x="624" y="124" width="260" height="34" rx="9"/>
+  <text class="mono" x="640" y="146" font-size="12">api #2</text>
+  <text class="mute" x="868" y="146" font-size="11" text-anchor="end">research · usage · keys</text>
+
+  <rect class="card" x="624" y="164" width="260" height="34" rx="9"/>
+  <text class="mono" x="640" y="186" font-size="12">api #N</text>
+  <text class="mute" x="868" y="186" font-size="11" text-anchor="end">stateless — state is below</text>
+
+  <!-- ── bus to services ────────────────────────────────────────────────── -->
+  <path class="link" d="M754 216 V252" marker-end="url(#arrow-mute)"/>
+  <path class="link" d="M130 252 H1094"/>
+  <g class="link">
+    <path d="M130 252 V286" marker-end="url(#arrow-mute)"/>
+    <path d="M371 252 V286" marker-end="url(#arrow-mute)"/>
+    <path d="M612 252 V286" marker-end="url(#arrow-mute)"/>
+    <path d="M853 252 V286" marker-end="url(#arrow-mute)"/>
+    <path d="M1094 252 V286" marker-end="url(#arrow-mute)"/>
+  </g>
+
+  <!-- ── services ───────────────────────────────────────────────────────── -->
+  <g>
+    <rect class="card" x="36" y="290" width="188" height="132" rx="14"/>
+    <text class="t" x="52" y="320" font-size="14.5" font-weight="600">SearXNG</text>
+    <text class="mute" x="52" y="342" font-size="11.5">discovery, engine</text>
+    <text class="mute" x="52" y="360" font-size="11.5">rotation + cooldown</text>
+    <text class="accent-text" x="52" y="396" font-size="11">self-hosted</text>
+  </g>
+  <g>
+    <rect class="card" x="277" y="290" width="188" height="132" rx="14"/>
+    <text class="t" x="293" y="320" font-size="14.5" font-weight="600">reranker</text>
+    <text class="mute" x="293" y="342" font-size="11.5">cross-encoder on GPU</text>
+    <text class="mute" x="293" y="360" font-size="11.5">BM25 fallback</text>
+    <text class="accent-text" x="293" y="396" font-size="11">quality, not speed</text>
+  </g>
+  <g>
+    <rect class="card" x="518" y="290" width="188" height="132" rx="14"/>
+    <text class="t" x="534" y="320" font-size="14.5" font-weight="600">browser</text>
+    <text class="mute" x="534" y="342" font-size="11.5">headless Chromium</text>
+    <text class="mute" x="534" y="360" font-size="11.5">tier-2 extraction</text>
+    <text class="accent-text" x="534" y="396" font-size="11">opt-in page cost</text>
+  </g>
+  <g>
+    <rect class="card" x="759" y="290" width="188" height="132" rx="14"/>
+    <text class="t" x="775" y="320" font-size="14.5" font-weight="600">Redis</text>
+    <text class="mute" x="775" y="342" font-size="11.5">cache · usage · limits</text>
+    <text class="mute" x="775" y="360" font-size="11.5">research queue</text>
+    <text class="accent-text" x="775" y="396" font-size="11">the shared state</text>
+  </g>
+  <g>
+    <rect class="card" x="1000" y="290" width="164" height="132" rx="14"/>
+    <text class="t" x="1016" y="320" font-size="14.5" font-weight="600">Postgres</text>
+    <text class="mute" x="1016" y="342" font-size="11.5">key records</text>
+    <text class="mute" x="1016" y="360" font-size="11.5">optional</text>
+    <text class="accent-text" x="1016" y="396" font-size="11">survives a flush</text>
+  </g>
+
+  <!-- ── footnotes ──────────────────────────────────────────────────────── -->
+  <path class="link" d="M36 452 H1164" stroke-dasharray="2 6" opacity=".55"/>
+  <circle class="pin" cx="44" cy="480" r="4"/>
+  <text class="mute" x="58" y="485" font-size="12">Shared between replicas: rate-limit buckets, search cache, usage counters, idempotency records, research jobs.</text>
+  <circle class="pin" cx="44" cy="508" r="4"/>
+  <text class="mute" x="58" y="513" font-size="12">Per replica by design: search LRU, per-caller crawl counter, the research backlog it owns — a dead replica's work is adopted.</text>
+  <circle class="pin" cx="44" cy="536" r="4"/>
+  <text class="mute" x="58" y="541" font-size="12">One SIGTERM drains in-flight requests; a second aborts them. Redis is a cache — identity is Postgres when configured.</text>
+</svg>
