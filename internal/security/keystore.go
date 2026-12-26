@@ -190,7 +190,7 @@ func NewKeyStore(backend KeyBackend, cfg Config, log *slog.Logger) *KeyStore {
 	}
 	s := &KeyStore{backend: backend, cfg: cfg, log: log}
 	// Best effort warm-up; the error is reported by the caller through Health.
-	_ = s.refresh(context.Background())
+	_ = s.load(context.Background())
 	return s
 }
 
@@ -389,20 +389,64 @@ func (s *KeyStore) touch(rec KeyRecord) {
 	}()
 }
 
-// records returns the cached snapshot, refreshing it when it is stale.
-func (s *KeyStore) records(ctx context.Context) (map[string]KeyRecord, error) {
+// fresh returns the cached snapshot when it is still inside the cache window, and
+// nil when it is missing or stale. Reading it is one mutex acquisition.
+func (s *KeyStore) fresh() map[string]KeyRecord {
 	s.mu.Lock()
-	fresh := s.snapshot != nil && time.Since(s.loadedAt) < s.cfg.CacheTTL
-	snapshot := s.snapshot
-	s.mu.Unlock()
-	if fresh {
-		return snapshot, nil
+	defer s.mu.Unlock()
+	if s.snapshot != nil && time.Since(s.loadedAt) < s.cfg.CacheTTL {
+		return s.snapshot
 	}
-	if err := s.refresh(ctx); err != nil {
+	return nil
+}
+
+// load reads every record from the backend and replaces the snapshot.
+func (s *KeyStore) load(ctx context.Context) error {
+	if s == nil || s.backend == nil {
+		return ErrKeyStoreUnavailable
+	}
+	loaded, err := s.backend.Load(ctx)
+	if err != nil {
+		s.up.Store(false)
+		if s.log != nil {
+			s.log.Warn("api key store unavailable, managed keys are not accepted", "error", err)
+		}
+		return fmt.Errorf("%w: %w", ErrKeyStoreUnavailable, err)
+	}
+	s.mu.Lock()
+	s.snapshot = loaded
+	s.loadedAt = time.Now()
+	s.mu.Unlock()
+	s.up.Store(true)
+	return nil
+}
+
+// records returns the snapshot, reloading it when it is stale. It is what
+// authentication uses on every request.
+func (s *KeyStore) records(ctx context.Context) (map[string]KeyRecord, error) {
+	if snap := s.fresh(); snap != nil {
+		return snap, nil
+	}
+
+	s.mu.Lock()
+	stale := s.snapshot
+	s.mu.Unlock()
+
+	// One load per burst. The freshness check is repeated *inside* the group, which
+	// is the part that matters: without it, a caller that arrives just after the
+	// leader finished does its own Load, so a burst of 32 produced 7 reads instead
+	// of one. Waiting callers share the leader's outcome.
+	_, err, _ := s.loadGroup.Do(storeFieldVersion, func() (any, error) {
+		if snap := s.fresh(); snap != nil {
+			return snap, nil
+		}
+		return nil, s.load(ctx)
+	})
+	if err != nil {
 		// A stale snapshot is still a useful one: an existing customer keeps
 		// working through a Redis blip, a new key waits.
-		if snapshot != nil {
-			return snapshot, nil
+		if stale != nil {
+			return stale, nil
 		}
 		return nil, err
 	}
@@ -421,42 +465,21 @@ func (s *KeyStore) records(ctx context.Context) (map[string]KeyRecord, error) {
 // The same staleness would hide a fresh key from GET /keys and would let two
 // replicas create past MAX_API_KEYS each on their own cached count.
 //
+// The read is deliberately *not* collapsed through loadGroup: an operator call must
+// never be answered by a load another caller started a moment earlier, because that
+// load may predate the change being acted on. These are rare, explicit actions, so
+// one round trip each is the right price.
+//
 // An unreachable backend is an error here rather than a stale answer: telling an
-// operator "revoked" while storage still holds the key would be worse than the
-// 503 they get instead.
+// operator "revoked" while storage still holds the key would be worse than the 503
+// they get instead.
 func (s *KeyStore) recordsAuthoritative(ctx context.Context) (map[string]KeyRecord, error) {
-	if err := s.refresh(ctx); err != nil {
+	if err := s.load(ctx); err != nil {
 		return nil, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.snapshot, nil
-}
-
-// refresh reloads every record from the backend, once per burst.
-func (s *KeyStore) refresh(ctx context.Context) error {
-	if s == nil || s.backend == nil {
-		return ErrKeyStoreUnavailable
-	}
-	// Waiters share the leader's outcome: the snapshot they need is the one the
-	// leader is loading, and a second Load would return the same records.
-	_, err, _ := s.loadGroup.Do(storeFieldVersion, func() (any, error) {
-		loaded, lerr := s.backend.Load(ctx)
-		if lerr != nil {
-			s.up.Store(false)
-			if s.log != nil {
-				s.log.Warn("api key store unavailable, managed keys are not accepted", "error", lerr)
-			}
-			return nil, fmt.Errorf("%w: %w", ErrKeyStoreUnavailable, lerr)
-		}
-		s.mu.Lock()
-		s.snapshot = loaded
-		s.loadedAt = time.Now()
-		s.mu.Unlock()
-		s.up.Store(true)
-		return nil, nil
-	})
-	return err
 }
 
 // Fingerprint is the identity of a key everywhere in the service: the record id,

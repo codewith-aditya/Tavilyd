@@ -12,10 +12,13 @@ func (s *Server) Router() http.Handler {
 	mux.HandleFunc("GET /health", s.HandleHealth)
 	mux.HandleFunc("GET /livez", s.HandleLivez)
 	mux.HandleFunc("GET /readyz", s.HandleReadyz)
-	mux.HandleFunc("POST /map", s.HandleMap)
+	// The two fan-out endpoints carry the per-caller concurrency cap. Mounting them
+	// through the wrapper instead of inside the global chain keeps the accounting to
+	// the routes that can actually exhaust the fetch pool.
+	mux.Handle("POST /map", s.keyConcurrency(http.HandlerFunc(s.HandleMap)))
 	mux.HandleFunc("POST /feedback", s.HandleFeedback)
 	mux.HandleFunc("GET /usage", s.HandleUsage)
-	mux.HandleFunc("POST /crawl", s.HandleCrawl)
+	mux.Handle("POST /crawl", s.keyConcurrency(http.HandlerFunc(s.HandleCrawl)))
 	mux.HandleFunc("POST /research", s.HandleResearchCreate)
 	mux.HandleFunc("GET /research/{request_id}", s.HandleResearchGet)
 

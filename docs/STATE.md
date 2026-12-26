@@ -143,6 +143,7 @@ startup. Defaults from `internal/config/config.go` plus compose-only vars.
 | `CREDIT_LIMIT_PERIOD` | `all` or `month` (month needs `CREDIT_LIMIT_MONTHLY`) |
 | `CREDIT_LIMIT_MONTHLY` | `0` (cap used when `CREDIT_LIMIT_PERIOD=month`) |
 | `IDEMPOTENCY_TTL` | `24h` (replay window for `Idempotency-Key`; 0 disables) |
+| `KEY_CRAWL_CONCURRENCY` | `2` (simultaneous crawl+map per key; 0 disables, per process) |
 | `RATE_LIMIT_BURST` | `20` |
 | `RATE_LIMIT_RPS` | `10` |
 | `RAW_CONTENT_MAX_CHARS` | `60000` |
@@ -261,6 +262,22 @@ the store:
 REDIS_CLI=/f/tools/redis/redis-cli.exe bash scripts/e2e_keys_redis.sh
 ```
 
+
+## Concurrency (crawl and map)
+
+- `KEY_CRAWL_CONCURRENCY` (default `2`) caps simultaneous `/crawl` + `/map` requests
+  per caller in `security.Concurrency`. Over the cap: `429` with `Retry-After`,
+  `X-Concurrency-Limit` and `X-Concurrency-In-Use`.
+- The middleware wraps exactly those two routes inside the router, so no other
+  endpoint pays for the bookkeeping.
+- Identity is `rateLimitKey`: the verified key, else the peer address. A caller
+  cannot escape the cap by dropping its credential.
+- The counter is per process (`N` replicas = `N x limit`) and forgets a caller the
+  moment its last request finishes, so the map size follows active work, not the
+  number of credentials that ever connected.
+- The extractor's fetch pool (`FETCH_CONCURRENCY`) is still created per call, so the
+  cap limits *requests*, not the total sockets one request may open. That is the next
+  step if a single crawl ever needs bounding.
 
 ## Usage accounting (per key)
 

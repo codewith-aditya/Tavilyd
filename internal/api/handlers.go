@@ -55,18 +55,20 @@ type UsageStore interface {
 
 // Server holds the handler dependencies.
 type Server struct {
-	cfg             *config.Config
-	log             *slog.Logger
-	metrics         *observability.Metrics
-	cache           *cache.Cache
-	searcher        *search.Client
-	searcherProxy   *search.Client
-	extractor       *extract.Extractor
-	scorer          *rerank.Scorer
-	chunker         *rerank.Chunker
-	auth            *security.Authenticator
-	adminAuth       *security.Authenticator
-	keyStore        *security.KeyStore
+	cfg           *config.Config
+	log           *slog.Logger
+	metrics       *observability.Metrics
+	cache         *cache.Cache
+	searcher      *search.Client
+	searcherProxy *search.Client
+	extractor     *extract.Extractor
+	scorer        *rerank.Scorer
+	chunker       *rerank.Chunker
+	auth          *security.Authenticator
+	adminAuth     *security.Authenticator
+	keyStore      *security.KeyStore
+	// concurrency caps simultaneous /crawl and /map work per caller.
+	concurrency     *security.Concurrency
 	limiter         *security.RateLimiter
 	proxy           *proxy.Engine
 	research        ResearchManager
@@ -96,6 +98,7 @@ type Deps struct {
 	Auth          *security.Authenticator
 	AdminAuth     *security.Authenticator
 	KeyStore      *security.KeyStore
+	Concurrency   *security.Concurrency
 	Limiter       *security.RateLimiter
 	Proxy         *proxy.Engine
 	Research      ResearchManager
@@ -109,7 +112,8 @@ func NewServer(d Deps) *Server {
 		cfg: d.Config, log: d.Log, metrics: d.Metrics, cache: d.Cache,
 		searcher: d.Searcher, searcherProxy: d.SearcherProxy, extractor: d.Extractor, scorer: d.Scorer,
 		chunker: d.Chunker, auth: d.Auth, adminAuth: d.AdminAuth, keyStore: d.KeyStore,
-		limiter: d.Limiter, proxy: d.Proxy,
+		concurrency: d.Concurrency,
+		limiter:     d.Limiter, proxy: d.Proxy,
 		research: d.Research, llm: d.LLM, usage: d.Usage, started: time.Now(),
 		engineCooldown: map[string]time.Time{},
 	}

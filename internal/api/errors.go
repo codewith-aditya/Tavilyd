@@ -26,6 +26,10 @@ func Errorf(status int, format string, args ...any) *APIError {
 var (
 	// ErrUnauthorized is returned when the API key is missing or wrong.
 	ErrUnauthorized = &APIError{Status: http.StatusUnauthorized, Message: "Unauthorized: missing or invalid API key"}
+	// ErrConcurrencyLimited is returned when a caller already has its allowed number
+	// of /crawl or /map requests running. It is a 429 because the remedy is the same as
+	// for a rate limit - wait for one to finish - and Retry-After carries the hint.
+	ErrConcurrencyLimited = &APIError{Status: http.StatusTooManyRequests, Message: "Too many concurrent crawl/map requests for this key"}
 	// ErrRateLimited is returned by the limiter.
 	ErrRateLimited = &APIError{Status: http.StatusTooManyRequests, Message: "Rate limit exceeded"}
 	// ErrBadGateway signals an upstream dependency failed.

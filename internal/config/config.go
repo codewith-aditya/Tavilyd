@@ -126,7 +126,13 @@ type Config struct {
 	// Limits / security
 	RateLimitRPS   float64
 	RateLimitBurst int
-	CreditLimit    int
+	// KeyCrawlConcurrency caps how many /crawl and /map requests one caller may
+	// have running at the same time. Those two endpoints fan out into hundreds of
+	// fetches, so a rate limit alone lets one caller consume the whole fetch pool.
+	// 0 disables the cap. The counter is per process, so N replicas allow N times
+	// this number until the limiter moves into Redis.
+	KeyCrawlConcurrency int
+	CreditLimit         int
 	// CreditLimitPeriod selects which bucket the quota is measured over:
 	// "all" (lifetime, default) or "month" (calendar month, UTC). The monthly
 	// bucket resets by construction, so no cron job is involved.
@@ -291,14 +297,15 @@ func LoadFrom(getenv func(string) string) (*Config, error) {
 		ProxySearXNG:          p.onoff("PROXY_SEARXNG", false),
 		ProxyTLSInsecure:      p.boolean("PROXY_TLS_INSECURE", false),
 
-		RateLimitRPS:       p.float("RATE_LIMIT_RPS", 10),
-		RateLimitBurst:     p.int("RATE_LIMIT_BURST", 20),
-		CreditLimit:        p.int("CREDIT_LIMIT", 0),
-		CreditLimitPeriod:  strings.ToLower(p.str("CREDIT_LIMIT_PERIOD", "all")),
-		CreditLimitMonthly: p.int("CREDIT_LIMIT_MONTHLY", 0),
-		AllowPrivateIPs:    p.boolean("ALLOW_PRIVATE_IPS", false),
-		SSRFAllowlist:      p.list("SSRF_ALLOWLIST", nil),
-		MaxRedirects:       p.int("MAX_REDIRECTS", 5),
+		RateLimitRPS:        p.float("RATE_LIMIT_RPS", 10),
+		RateLimitBurst:      p.int("RATE_LIMIT_BURST", 20),
+		KeyCrawlConcurrency: p.int("KEY_CRAWL_CONCURRENCY", 2),
+		CreditLimit:         p.int("CREDIT_LIMIT", 0),
+		CreditLimitPeriod:   strings.ToLower(p.str("CREDIT_LIMIT_PERIOD", "all")),
+		CreditLimitMonthly:  p.int("CREDIT_LIMIT_MONTHLY", 0),
+		AllowPrivateIPs:     p.boolean("ALLOW_PRIVATE_IPS", false),
+		SSRFAllowlist:       p.list("SSRF_ALLOWLIST", nil),
+		MaxRedirects:        p.int("MAX_REDIRECTS", 5),
 
 		LLMBaseURL:         llmBase,
 		LLMAPIKey:          p.str("LLM_API_KEY", ""),
@@ -473,6 +480,11 @@ func (c *Config) validate(p *parser) {
 	}
 	if c.RateLimitRPS < 0 || c.RateLimitBurst < 1 {
 		p.fail("RATE_LIMIT_RPS must be >= 0 and RATE_LIMIT_BURST >= 1")
+	}
+	if c.KeyCrawlConcurrency < 0 || c.KeyCrawlConcurrency > 64 {
+		// 64 simultaneous crawls from one key is already far past what the fetch
+		// pool and the browser budget can serve; a larger number is a typo, not a plan.
+		p.fail("KEY_CRAWL_CONCURRENCY must be between 0 and 64 (0 disables the cap)")
 	}
 	if c.AdminKey != "" && len(c.AdminKey) < 16 {
 		// The admin credential can mint keys for every customer, so a short one is

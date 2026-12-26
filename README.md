@@ -567,6 +567,7 @@ defaults. Highlights:
 | `API_KEY` | empty (auth off) | comma-separated bearer keys |
 | `REQUEST_DEADLINE` | `6s` | hard per-request budget |
 | `RATE_LIMIT_RPS` / `_BURST` | `10` / `20` | per-key token bucket; 0 disables |
+| `KEY_CRAWL_CONCURRENCY` | `2` | simultaneous `/crawl` + `/map` per key; 0 disables |
 | `CREDIT_LIMIT` | `0` | all-time per-key credit cap; 0 = unlimited, 402 when exceeded |
 | `CREDIT_LIMIT_PERIOD` | `all` | quota window: `all` (lifetime) or `month` (calendar month, UTC) |
 | `CREDIT_LIMIT_MONTHLY` | `0` | cap used when `CREDIT_LIMIT_PERIOD=month` |
@@ -1192,6 +1193,7 @@ Other documented assumptions:
 | browser healthcheck fails | the image has no curl/wget; the probe uses bash `/dev/tcp` against 9222. Check `docker compose logs browser` for a Chrome bind error |
 | `/search` returns 502 | SearXNG unreachable or every engine failed; check `/health` and SearXNG logs |
 | 429s from the api | per-key bucket; raise `RATE_LIMIT_RPS` or wait for `Retry-After` |
+| 429 with `X-Concurrency-Limit` | that key already has `KEY_CRAWL_CONCURRENCY` crawls or maps running; wait for one to finish, or raise the cap |
 | empty `results` for a query | engines rate-limited; try a different engine set or `topic: news` |
 
 ## Layout

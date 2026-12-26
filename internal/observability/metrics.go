@@ -19,22 +19,25 @@ type Metrics struct {
 	HTTPDuration *prometheus.HistogramVec
 	HTTPInflight prometheus.Gauge
 
-	StageDuration   *prometheus.HistogramVec
-	CacheLookups    *prometheus.CounterVec
-	SearchResults   prometheus.Histogram
-	Extractions     *prometheus.CounterVec
-	RerankCalls     *prometheus.CounterVec
-	RerankBatch     prometheus.Histogram
-	Deps            *prometheus.GaugeVec
-	RateLimited     prometheus.Counter
-	CleanRemoved    *prometheus.CounterVec
-	CleanDuration   prometheus.Histogram
-	ProxyRequests   *prometheus.CounterVec
-	ProxyLatencyH   prometheus.Histogram
-	ProxyPoolSizeG  *prometheus.GaugeVec
-	FeedbackTotal   prometheus.Counter
-	EngineSuspended *prometheus.GaugeVec
-	EnginesUsed     prometheus.Histogram
+	StageDuration *prometheus.HistogramVec
+	CacheLookups  *prometheus.CounterVec
+	SearchResults prometheus.Histogram
+	Extractions   *prometheus.CounterVec
+	RerankCalls   *prometheus.CounterVec
+	RerankBatch   prometheus.Histogram
+	Deps          *prometheus.GaugeVec
+	RateLimited   prometheus.Counter
+	// ConcurrencyLimited counts requests refused because the caller already had its
+	// allowed number of crawl/map requests running.
+	ConcurrencyLimited prometheus.Counter
+	CleanRemoved       *prometheus.CounterVec
+	CleanDuration      prometheus.Histogram
+	ProxyRequests      *prometheus.CounterVec
+	ProxyLatencyH      prometheus.Histogram
+	ProxyPoolSizeG     *prometheus.GaugeVec
+	FeedbackTotal      prometheus.Counter
+	EngineSuspended    *prometheus.GaugeVec
+	EnginesUsed        prometheus.Histogram
 }
 
 // NewMetrics builds a metrics set on its own registry (safe for tests).
@@ -79,6 +82,10 @@ func NewMetrics() *Metrics {
 		}, []string{"dependency"}),
 		RateLimited: f.NewCounter(prometheus.CounterOpts{
 			Name: "tavilyd_rate_limited_total", Help: "Requests rejected by the rate limiter.",
+		}),
+		ConcurrencyLimited: f.NewCounter(prometheus.CounterOpts{
+			Name: "tavilyd_concurrency_limited_total",
+			Help: "Requests rejected because the caller already had its crawl/map concurrency budget running.",
 		}),
 		CleanRemoved: f.NewCounterVec(prometheus.CounterOpts{
 			Name: "tavilyd_clean_removed_bytes_total", Help: "Bytes removed by the content cleanup layer, per rule.",

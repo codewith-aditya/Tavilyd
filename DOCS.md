@@ -153,6 +153,42 @@ A missing, invalid or rotated `Authorization` header is bucketed per peer
 address instead, so inventing keys does not create fresh quota. Raise
 `RATE_LIMIT_RPS`/`RATE_LIMIT_BURST` in `.env` and restart to change them.
 
+### Concurrency cap on `/crawl` and `/map`
+
+A rate limit bounds requests *per second*; it says nothing about how many are
+running. Two crawls a second is a polite rate, and it is still a dozen crawls in
+flight, each walking hundreds of pages and holding outbound sockets for the whole
+request budget. Those two endpoints are the only ones that fan out, so they carry a
+second budget:
+
+| setting | default | meaning |
+|---|---|---|
+| `KEY_CRAWL_CONCURRENCY` | `2` | simultaneous `/crawl` + `/map` requests per caller; `0` disables |
+
+The third request from the same key while two are running is refused **before**
+any crawling happens:
+
+```http
+HTTP/1.1 429 Too Many Requests
+Retry-After: 1
+X-Concurrency-Limit: 2
+X-Concurrency-In-Use: 2
+
+{"detail":{"error":"Too many concurrent crawl/map requests for this key","request_id":"..."}}
+```
+
+It is a refusal, not a queue: a queue would just move the unbounded resource from
+workers to memory, and a caller cannot tell a slow start from a stuck one.
+`Retry-After` is what makes it actionable - one of the two in flight is very likely
+to finish first.
+
+The counter is **per process**, so with `N` replicas the effective ceiling is
+`N x KEY_CRAWL_CONCURRENCY`. Moving it into Redis is the same piece of work as the
+distributed rate limiter, and it is on the roadmap for that reason. The identity is
+the same one the rate limiter uses: the verified key, or the peer address when
+authentication is off, so dropping the `Authorization` header does not buy a fresh
+budget.
+
 ### Credits
 
 Credits are charged on **every** request (cache hits included) regardless of

@@ -316,10 +316,13 @@ func TestKeyStoreTouchSeenLeavesRecordAlone(t *testing.T) {
 func TestKeyStoreRefreshCollapsesBurst(t *testing.T) {
 	ctx := context.Background()
 	backend := newFakeKeyBackend()
-	store := NewKeyStore(backend, Config{CacheTTL: time.Millisecond}, nil)
+	// The TTL has to be long compared to the burst. With a 1ms window the "burst"
+	// spans several windows, so successive waves refresh legitimately and the test
+	// measures the clock instead of the collapsing.
+	store := NewKeyStore(backend, Config{CacheTTL: 50 * time.Millisecond}, nil)
 	token, _ := mustCreate(t, store, "prod", 0)
 
-	time.Sleep(2 * time.Millisecond) // let the snapshot go stale
+	time.Sleep(60 * time.Millisecond) // let the snapshot go stale, once
 	loadsBefore := backend.loads.Load()
 
 	const workers = 32
@@ -340,8 +343,10 @@ func TestKeyStoreRefreshCollapsesBurst(t *testing.T) {
 	for i, ok := range results {
 		want(t, ok, "worker %d was rejected: a refresh burst must not fail authentication", i)
 	}
-	// One load in practice. Two is tolerated because a goroutine can be scheduled
-	// just after the leader finished and just before it published loadedAt.
+	// One load in practice. Two is tolerated because a goroutine scheduled after the
+	// leader finished can still find the window expired again on a loaded machine -
+	// but seven, which is what the un-collapsed version produced for 32 callers,
+	// means singleflight is not doing its job.
 	got := backend.loads.Load() - loadsBefore
 	want(t, got <= 2, "%d concurrent callers caused %d backend reads, want 1: the burst is not collapsed", workers, got)
 }

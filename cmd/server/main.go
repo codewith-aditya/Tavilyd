@@ -147,6 +147,13 @@ func run() error {
 			"revocation_latency", cfg.KeyCacheTTL.String())
 	}
 
+	// One tracker per process, shared by every request: the cap is about what this
+	// instance is doing, not about what a single request asked for.
+	crawlConcurrency := security.NewConcurrency(cfg.KeyCrawlConcurrency)
+	if crawlConcurrency.Enabled() {
+		log.Info("per-key crawl/map concurrency cap enabled", "limit", cfg.KeyCrawlConcurrency)
+	}
+
 	guard := security.NewGuard(cfg.AllowPrivateIPs, 4*time.Second)
 	if err := guard.SetAllowlist(cfg.SSRFAllowlist); err != nil {
 		return fmt.Errorf("ssrf allowlist: %w", err)
@@ -194,13 +201,14 @@ func run() error {
 	deps := api.Deps{
 		Config: cfg, Log: log, Metrics: metrics, Cache: cacheStore, Searcher: searcher, SearcherProxy: searcherProxy,
 		Extractor: extractor, Scorer: scorer, Chunker: chunker,
-		Auth:      security.NewAuthenticator(cfg.APIKeys),
-		AdminAuth: adminAuth,
-		KeyStore:  keyStore,
-		Limiter:   security.NewRateLimiter(cfg.RateLimitRPS, cfg.RateLimitBurst, 10*time.Minute),
-		Proxy:     proxyEngine,
-		LLM:       llmClient,
-		Usage:     usageStore,
+		Auth:        security.NewAuthenticator(cfg.APIKeys),
+		AdminAuth:   adminAuth,
+		KeyStore:    keyStore,
+		Concurrency: crawlConcurrency,
+		Limiter:     security.NewRateLimiter(cfg.RateLimitRPS, cfg.RateLimitBurst, 10*time.Minute),
+		Proxy:       proxyEngine,
+		LLM:         llmClient,
+		Usage:       usageStore,
 	}
 	// A nil *research.Manager stored in the interface is not a nil interface, so
 	// the handlers' `research == nil` guard would miss it and panic on Get.

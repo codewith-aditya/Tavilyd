@@ -21,6 +21,12 @@ All notable changes to this project. The format follows
 
 ### Added
 
+- **Per-key concurrency cap on `/crawl` and `/map`.** `KEY_CRAWL_CONCURRENCY`
+  (default `2`, `0` disables) limits how many of those two fan-out requests one
+  caller may have running at once; the excess is refused with `429`,
+  `Retry-After`, `X-Concurrency-Limit` and `X-Concurrency-In-Use`. Rate limiting
+  bounds requests per second, which still allowed a dozen crawls to own the fetch
+  pool. The counter is per process and is released however the request ends.
 - **Invoice export: `GET /usage?format=csv`.** The same counters as a downloadable
   CSV, one row per calendar month, plus `?from=YYYY-MM&to=YYYY-MM` for a range with
   a `total` row (capped at 24 months). Identity is the key fingerprint, never the
