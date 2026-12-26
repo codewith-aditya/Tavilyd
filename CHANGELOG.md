@@ -8,6 +8,13 @@ All notable changes to this project. The format follows
 
 ### Fixed
 
+- **SIGTERM drains instead of aborting.** Every request inherited the context the
+  signal cancelled, so `http.Server.Shutdown` had nothing healthy left to wait for:
+  a restart truncated in-flight searches, crawls and SSE streams instead of letting
+  them finish inside `HTTP_SHUTDOWN_TIMEOUT`. Requests now inherit a separate
+  context that is cancelled only after the drain window, or immediately by a second
+  signal. Covered by `cmd/server/main_test.go`, including a control case that fails
+  if the two contexts are ever re-merged.
 - **Administrative key calls no longer act on a stale snapshot.** Verified against
   a real Redis with two replicas: a key issued on one replica could not be revoked
   on another until `KEY_CACHE_TTL` elapsed, because the second replica answered

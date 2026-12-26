@@ -27,7 +27,7 @@ These are the prerequisites for running more than one API replica.
 |---|---|---|
 | [ ] | distributed rate limiting (Redis GCRA or sliding window) | today's token bucket is per process: two replicas double every limit |
 | [ ] | move the research job queue into Redis | `research.Manager` keeps jobs in memory, so a restart loses queued work and a second replica cannot serve it |
-| [ ] | request contexts must not derive from the signal context | today `SIGTERM` cancels in-flight requests instead of draining them |
+| [x] | request contexts must not derive from the signal context | today `SIGTERM` cancels in-flight requests instead of draining them |
 | [ ] | Evict completed research jobs | the in-memory map only grows; `RESEARCH_RESULT_TTL` expires Redis, not the heap |
 
 ## Phase 3 — operability

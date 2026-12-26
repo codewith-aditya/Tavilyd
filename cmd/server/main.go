@@ -89,6 +89,18 @@ func run() error {
 
 	rootCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
+	// Two lifetimes share this process and conflating them was a bug:
+	//
+	//   rootCtx    - background components (cache, extractor, research, tracing).
+	//                Cancelled by SIGTERM, because they have to stop.
+	//   requestCtx - the parent of every HTTP request. It must NOT be cancelled by
+	//                SIGTERM. It used to be, which meant the signal aborted in-flight
+	//                work before http.Server.Shutdown could drain it: every deploy
+	//                ended a handful of crawls and searches mid-response instead of
+	//                finishing them. It is cancelled when the drain window closes, or
+	//                on a second signal.
+	requestCtx, stopRequests := newRequestContext(rootCtx)
+	defer stopRequests()
 
 	metrics := observability.NewMetrics()
 	tracing, err := observability.SetupTracing(rootCtx, cfg.OTelEnabled, cfg.OTelEndpoint, cfg.ServiceName, cfg.OTelInsecure)
@@ -227,7 +239,7 @@ func run() error {
 		WriteTimeout:      cfg.WriteTimeout,
 		IdleTimeout:       cfg.IdleTimeout,
 		MaxHeaderBytes:    1 << 20,
-		BaseContext:       func(net.Listener) context.Context { return rootCtx },
+		BaseContext:       func(net.Listener) context.Context { return requestCtx },
 		ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelWarn),
 	}
 
@@ -265,7 +277,21 @@ func run() error {
 
 	select {
 	case <-rootCtx.Done():
-		log.Info("shutdown signal received, draining")
+		log.Info("shutdown signal received, draining",
+			"timeout", cfg.ShutdownTimeout.String(), "second_signal", "aborts now")
+		// NotifyContext has done its job; listen again so a second signal can abort a
+		// drain that is going to miss its deadline anyway. An operator who sends it
+		// twice is telling us the wait is over.
+		stop()
+		forceSignals := make(chan os.Signal, 1)
+		signal.Notify(forceSignals, syscall.SIGTERM, syscall.SIGINT)
+		defer signal.Stop(forceSignals)
+		go func() {
+			<-forceSignals
+			log.Warn("second shutdown signal, aborting in-flight requests")
+			stopRequests()
+			_ = httpSrv.Close()
+		}()
 	case serveErr := <-errCh:
 		if serveErr != nil {
 			return fmt.Errorf("http server: %w", serveErr)
@@ -279,9 +305,22 @@ func run() error {
 		log.Warn("graceful shutdown incomplete", "error", err)
 		_ = httpSrv.Close()
 	}
+	// Shutdown waits for handlers; a handler still streaming when the window closes
+	// is what this cancels, so the process can exit instead of hanging.
+	stopRequests()
 	internal.stop(shutdownCtx)
 	log.Info("stopped")
 	return nil
+}
+
+// newRequestContext returns the parent context for every HTTP request.
+//
+// It carries the signal context's values but not its cancellation, and hands back
+// the cancel func the shutdown path uses once the drain window is over. Keeping this
+// in one function is what makes the difference testable: a test can cancel the
+// signal context and assert that a running request is unaffected.
+func newRequestContext(signalCtx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithCancel(context.WithoutCancel(signalCtx))
 }
 
 type internalServers struct {

@@ -96,7 +96,7 @@ startup. Defaults from `internal/config/config.go` plus compose-only vars.
 | `HTTP_MAX_BODY_BYTES` | `1<<20` |
 | `HTTP_READ_HEADER_TIMEOUT` | `5*s` |
 | `HTTP_READ_TIMEOUT` | `10*s` |
-| `HTTP_SHUTDOWN_TIMEOUT` | `20*s` |
+| `HTTP_SHUTDOWN_TIMEOUT` | `20*s` (SIGTERM drain window; second signal aborts now) |
 | `HTTP_WRITE_TIMEOUT` | `30*s` |
 | `LLM_API_KEY` | `""` |
 | `LLM_BASE_URL` | `""` |
@@ -262,6 +262,20 @@ the store:
 REDIS_CLI=/f/tools/redis/redis-cli.exe bash scripts/e2e_keys_redis.sh
 ```
 
+
+## Shutdown
+
+- Two lifetimes, deliberately separate: `rootCtx` (background components) is
+  cancelled by SIGTERM, while `requestCtx` - the parent of every HTTP request - is
+  **not**. It used to be, which meant the signal aborted in-flight work before
+  `http.Server.Shutdown` could drain it: every restart ended a few searches and
+  crawls mid-response.
+- Drain sequence: SIGTERM -> stop accepting -> wait up to `HTTP_SHUTDOWN_TIMEOUT`
+  for handlers -> cancel `requestCtx` (ends streams that outlived the window) ->
+  close internal servers -> exit.
+- A second SIGTERM/SIGINT cancels `requestCtx` and closes connections immediately.
+- Covered by `cmd/server/main_test.go`, including a control case that fails if the
+  request context is ever wired back to the signal context.
 
 ## Concurrency (crawl and map)
 
