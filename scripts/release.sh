@@ -13,7 +13,10 @@
 #
 #   tavilyd_<version>_<os>_<arch>.tar.gz    (linux, darwin)
 #   tavilyd_<version>_<os>_<arch>.zip       (windows)
-#   checksums.txt                           sha256 of every archive
+#   tavilyd_<version>_<os>_<arch>[.exe]     standalone server binary
+#   tavilyd-mcp_<version>_<os>_<arch>[.exe]         standalone MCP adapter
+#   tavilyd-proxyrelay_<version>_<os>_<arch>[.exe]  standalone relay
+#   checksums.txt                           sha256 of every file above
 #
 # Each archive contains the API server (`tavilyd`), the MCP adapter
 # (`tavilyd-mcp`), the proxy relay (`tavilyd-proxyrelay`), README, LICENSE and
@@ -40,6 +43,7 @@ TARGETS=(
 
 mkdir -p "$OUT"
 rm -f "$OUT"/*.tar.gz "$OUT"/*.zip "$OUT"/checksums.txt
+rm -f "$OUT"/tavilyd_"${VERSION}"_* "$OUT"/tavilyd-*
 
 have_zip=1
 command -v zip >/dev/null 2>&1 || have_zip=0
@@ -66,11 +70,18 @@ for target in "${TARGETS[@]}"; do
   build "$GOOS" "$GOARCH" "${dir}/tavilyd-mcp" cmd/mcp
   build "$GOOS" "$GOARCH" "${dir}/tavilyd-proxyrelay" cmd/proxyrelay
 
+  suffix=""
   if [ "$GOOS" = "windows" ]; then
+    suffix=".exe"
     for f in tavilyd tavilyd-mcp tavilyd-proxyrelay; do
       mv "${dir}/${f}" "${dir}/${f}.exe"
     done
   fi
+  # Standalone copies next to the archives: downloading one binary should not
+  # require unpacking a tarball.
+  for f in tavilyd tavilyd-mcp tavilyd-proxyrelay; do
+    cp "${dir}/${f}${suffix}" "${OUT}/${f}_${VERSION}_${GOOS}_${GOARCH}${suffix}"
+  done
   cp README.md LICENSE .env.example "$dir/"
 
   if [ "$GOOS" = "windows" ]; then
@@ -90,13 +101,13 @@ done
 # Checksums over whatever archives were actually produced (a machine without
 # `zip` skips the windows ones). Plain file names, no "./" prefix.
 shopt -s nullglob
-archives=("$OUT"/*.tar.gz "$OUT"/*.zip)
+archives=("$OUT"/*.tar.gz "$OUT"/*.zip "$OUT"/tavilyd*_*_*)
 shopt -u nullglob
 if [ ${#archives[@]} -gt 0 ]; then
   if command -v sha256sum >/dev/null 2>&1; then
-    (cd "$OUT" && sha256sum "${archives[@]##*/}" > checksums.txt)
+    (cd "$OUT" && sha256sum "${archives[@]##*/}" | sort -u > checksums.txt)
   elif command -v shasum >/dev/null 2>&1; then
-    (cd "$OUT" && shasum -a 256 "${archives[@]##*/}" > checksums.txt)
+    (cd "$OUT" && shasum -a 256 "${archives[@]##*/}" | sort -u > checksums.txt)
   else
     echo "warning: no sha256 tool found, checksums.txt not written" >&2
   fi

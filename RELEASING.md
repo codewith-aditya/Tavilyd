@@ -64,7 +64,8 @@ git push origin v1.0.1
    | `tavilyd_<version>_linux_arm64.tar.gz` | same |
    | `tavilyd_<version>_darwin_amd64.tar.gz` / `_arm64` | same |
    | `tavilyd_<version>_windows_amd64.zip` / `_arm64` | same, with `.exe` suffixes |
-   | `checksums.txt` | sha256 of every archive |
+   | `tavilyd[-mcp|-proxyrelay]_<version>_<os>_<arch>[.exe]` | each tool standalone, so a single binary needs no unpacking |
+   | `checksums.txt` | sha256 of every archive **and** every standalone binary |
 
 3. creates the GitHub Release with `gh release create … --generate-notes` and
    attaches every file in `dist/`.

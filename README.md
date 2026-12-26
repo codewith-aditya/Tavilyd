@@ -163,7 +163,14 @@ docker pull ghcr.io/codewith-aditya/tavilyd-mcp:v1.0.1
 
 Each archive holds the API server (`tavilyd`), the MCP adapter (`tavilyd-mcp`)
 and the proxy relay (`tavilyd-proxyrelay`), plus `README.md`, `LICENSE` and
-`.env.example`. The binaries are `CGO_ENABLED=0`, so they run on distroless or
+`.env.example`. Every tool is also published **standalone** for the platform you
+need — for example `tavilyd-mcp_1.0.1_windows_amd64.exe`, which is the MCP adapter
+on its own:
+
+```bash
+curl -LO "https://github.com/codewith-aditya/tavilyd/releases/download/$TAG/tavilyd-mcp_${TAG#v}_windows_amd64.exe"
+./tavilyd-mcp_1.0.1_windows_amd64.exe -http :8090      # or leave it in stdio mode
+``` The binaries are `CGO_ENABLED=0`, so they run on distroless or
 scratch images. [RELEASING.md](RELEASING.md) covers tagging, the workflow and how
 to push this tree to the remote without rewriting its history.
 

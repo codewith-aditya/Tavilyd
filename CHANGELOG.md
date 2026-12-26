@@ -68,6 +68,9 @@ All notable changes to this project. The format follows
   `tavilyd-mcp` images to GHCR for both architectures.
 - `Dockerfile.mcp` serves the MCP adapter over streamable HTTP on :8090; CI builds
   all three images on every push so a broken Dockerfile fails before a tag.
+- Every tool is also attached to the Release as a standalone binary
+  (`tavilyd`, `tavilyd-mcp`, `tavilyd-proxyrelay` for each platform, `.exe` on
+  Windows), covered by `checksums.txt` alongside the archives.
 - CI now triggers on `release/v1` and on tags; previously it only ran on `main`,
   a branch this repository does not use.
 - `RELEASING.md` documents the two separate jobs (replaying the tree onto the
