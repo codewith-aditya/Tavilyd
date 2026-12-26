@@ -2,48 +2,14 @@
 
 All notable changes to this project. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow the
-`v1.0.0` tag this bundle was cut from.
+tag this repository was cut from.
 
-## Unreleased
+## 1.1.0 — 2026-12-27
 
-### Fixed
-
-- **A running research job was read and written without a lock.** `GET
-  /research/{id}` copied the `*Job` after releasing `Manager.mu`, while the worker
-  was still rewriting `Status`, `Content` and `Sources` on the same object, and the
-  engine wrote those fields directly from its own goroutine. The read now happens
-  under the lock and returns a deep copy (`Job.Clone`), the engine reports its
-  writes through a `JobWriter` the manager wires to the same mutex, and the store
-  write gets a snapshot instead of the live object. `-race` on CI is the check.
-- **SIGTERM drains instead of aborting.** Every request inherited the context the
-  signal cancelled, so `http.Server.Shutdown` had nothing healthy left to wait for:
-  a restart truncated in-flight searches, crawls and SSE streams instead of letting
-  them finish inside `HTTP_SHUTDOWN_TIMEOUT`. Requests now inherit a separate
-  context that is cancelled only after the drain window, or immediately by a second
-  signal. Covered by `cmd/server/main_test.go`, including a control case that fails
-  if the two contexts are ever re-merged.
-- **Administrative key calls no longer act on a stale snapshot.** Verified against
-  a real Redis with two replicas: a key issued on one replica could not be revoked
-  on another until `KEY_CACHE_TTL` elapsed, because the second replica answered
-  from the map it had loaded before the create (a `404` for a key that existed).
-  `POST /keys`, `GET /keys` and `DELETE /keys/{id}` now reload from Redis first and
-  answer `503` if that read fails, instead of reporting success against stale data.
-  Authentication still reads the snapshot, so an outage does not log customers out.
-- **A `last_seen` write can no longer undo a revocation.** The timestamp lives in
-  its own hash (`apikeys:v1:seen`) and is written with a field-level `HSET`, so the
-  record - and its `revoked` flag - is never rewritten by a background write.
-- **Research jobs no longer accumulate in memory.** `research.Manager` kept every
-  job it ever created in one Go map and nothing removed them: `RESEARCH_RESULT_TTL`
-  expires the Redis copy of a job, not the heap entry, so a deployment with
-  research enabled leaked one `Job` - the full report text included - per request
-  until it was restarted. Terminal jobs (completed, failed, cancelled) are now
-  dropped once older than `RESEARCH_JOB_TTL` (default `30m`, minimum `1m`, `0`
-  disables) and the map is capped by `RESEARCH_MAX_JOBS` (default `500`, `0`
-  disables), oldest finished first; a queued or running job is never evicted. A
-  sweeper runs every `RESEARCH_JOB_TTL/4` clamped to `[10s, 1m]` (`30s` when
-  eviction is disabled) and logs one line only when it removed something. Polling
-  is unchanged: `GET /research/{id}` still answers from Redis after an eviction,
-  until `RESEARCH_RESULT_TTL` removes the stored copy.
+Phase 1 and Phase 2 of the roadmap, in one release: managed API keys, invoice export, per-caller
+concurrency caps, a shared rate limiter, a durable research queue, a real system of record for keys,
+multi-replica operation behind a load balancer, and the concurrency and shutdown fixes that made the
+research pipeline trustworthy. Every item below is covered by tests and verified against a running stack.
 
 ### Added
 
@@ -140,6 +106,44 @@ All notable changes to this project. The format follows
 
 ### Fixed
 
+- **A running research job was read and written without a lock.** `GET
+  /research/{id}` copied the `*Job` after releasing `Manager.mu`, while the worker
+  was still rewriting `Status`, `Content` and `Sources` on the same object, and the
+  engine wrote those fields directly from its own goroutine. The read now happens
+  under the lock and returns a deep copy (`Job.Clone`), the engine reports its
+  writes through a `JobWriter` the manager wires to the same mutex, and the store
+  write gets a snapshot instead of the live object. `-race` on CI is the check.
+- **SIGTERM drains instead of aborting.** Every request inherited the context the
+  signal cancelled, so `http.Server.Shutdown` had nothing healthy left to wait for:
+  a restart truncated in-flight searches, crawls and SSE streams instead of letting
+  them finish inside `HTTP_SHUTDOWN_TIMEOUT`. Requests now inherit a separate
+  context that is cancelled only after the drain window, or immediately by a second
+  signal. Covered by `cmd/server/main_test.go`, including a control case that fails
+  if the two contexts are ever re-merged.
+- **Administrative key calls no longer act on a stale snapshot.** Verified against
+  a real Redis with two replicas: a key issued on one replica could not be revoked
+  on another until `KEY_CACHE_TTL` elapsed, because the second replica answered
+  from the map it had loaded before the create (a `404` for a key that existed).
+  `POST /keys`, `GET /keys` and `DELETE /keys/{id}` now reload from Redis first and
+  answer `503` if that read fails, instead of reporting success against stale data.
+  Authentication still reads the snapshot, so an outage does not log customers out.
+- **A `last_seen` write can no longer undo a revocation.** The timestamp lives in
+  its own hash (`apikeys:v1:seen`) and is written with a field-level `HSET`, so the
+  record - and its `revoked` flag - is never rewritten by a background write.
+- **Research jobs no longer accumulate in memory.** `research.Manager` kept every
+  job it ever created in one Go map and nothing removed them: `RESEARCH_RESULT_TTL`
+  expires the Redis copy of a job, not the heap entry, so a deployment with
+  research enabled leaked one `Job` - the full report text included - per request
+  until it was restarted. Terminal jobs (completed, failed, cancelled) are now
+  dropped once older than `RESEARCH_JOB_TTL` (default `30m`, minimum `1m`, `0`
+  disables) and the map is capped by `RESEARCH_MAX_JOBS` (default `500`, `0`
+  disables), oldest finished first; a queued or running job is never evicted. A
+  sweeper runs every `RESEARCH_JOB_TTL/4` clamped to `[10s, 1m]` (`30s` when
+  eviction is disabled) and logs one line only when it removed something. Polling
+  is unchanged: `GET /research/{id}` still answers from Redis after an eviction,
+  until `RESEARCH_RESULT_TTL` removes the stored copy.
+
+
 - `GET /research/{id}` now authenticates and enforces job ownership (`404` for
   another key's job); jobs stored before identities existed stay readable.
 - A missing research manager no longer panics: `LLM_ENABLED=false` returned a
@@ -155,6 +159,18 @@ All notable changes to this project. The format follows
   `unmatched`, which also fixes the route label of every HTTP metric.
 - Inbound `X-Request-ID` values are restricted to `A-Za-z0-9._:-` (≤128 chars);
   anything else is replaced with a UUIDv4 instead of being echoed into the logs.
+
+### Tests
+
+- 42 new tests across `internal/api`, `internal/usage` and `internal/cache`
+  covering idempotent replay, billing periods, cached answers, research auth and
+  ownership, rate-limit keying, SSE survival and request-tracing behaviour.
+
+### Documentation
+
+- README, ARCHITECTURE, DOCS and `docs/STATE.md` describe the new endpoints,
+  headers, environment variables and failure modes; `.env.example` lists
+  `IDEMPOTENCY_TTL`, `CREDIT_LIMIT_PERIOD` and `CREDIT_LIMIT_MONTHLY`.
 
 ### Build and release
 
@@ -174,14 +190,4 @@ All notable changes to this project. The format follows
 - `RELEASING.md` documents the two separate jobs (replaying the tree onto the
   remote history without `--force`, and cutting a release).
 
-### Documentation
-
-- README, ARCHITECTURE, DOCS and `docs/STATE.md` describe the new endpoints,
-  headers, environment variables and failure modes; `.env.example` lists
-  `IDEMPOTENCY_TTL`, `CREDIT_LIMIT_PERIOD` and `CREDIT_LIMIT_MONTHLY`.
-
-### Tests
-
-- 42 new tests across `internal/api`, `internal/usage` and `internal/cache`
-  covering idempotent replay, billing periods, cached answers, research auth and
-  ownership, rate-limit keying, SSE survival and request-tracing behaviour.
+---
