@@ -1,6 +1,6 @@
 # tavilyd — self-hosted, Tavily-compatible search & extract API
 
-[![Release](https://img.shields.io/badge/release-v1.0.0-brightgreen)](https://github.com/codewith-aditya/tavilyd/releases/tag/v1.0.0)
+[![Release](https://img.shields.io/badge/release-v1.0.0-brightgreen)](https://github.com/codewith-aditya/astra-search/releases/tag/v1.0.0)
 [![Go](https://img.shields.io/badge/Go-1.23%2B-00ADD8?logo=go)](go.mod)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Docker Compose](https://img.shields.io/badge/Docker-Compose%20v2-2496ED?logo=docker)](docker-compose.yml)
@@ -142,12 +142,12 @@ curl -sS -X POST http://localhost:8080/search \
 
 Every tagged version publishes static binaries (linux/darwin amd64+arm64,
 windows zip) with a checksums file at
-[Releases](https://github.com/codewith-aditya/tavilyd/releases):
+[Releases](https://github.com/codewith-aditya/astra-search/releases):
 
 ```bash
 TAG=v1.0.1; OS=linux; ARCH=amd64
-curl -LO "https://github.com/codewith-aditya/tavilyd/releases/download/$TAG/tavilyd_${TAG#v}_${OS}_${ARCH}.tar.gz"
-curl -LO "https://github.com/codewith-aditya/tavilyd/releases/download/$TAG/checksums.txt"
+curl -LO "https://github.com/codewith-aditya/astra-search/releases/download/$TAG/tavilyd_${TAG#v}_${OS}_${ARCH}.tar.gz"
+curl -LO "https://github.com/codewith-aditya/astra-search/releases/download/$TAG/checksums.txt"
 sha256sum -c checksums.txt --ignore-missing
 tar -xzf "tavilyd_${TAG#v}_${OS}_${ARCH}.tar.gz"
 cd "tavilyd_${TAG#v}_${OS}_${ARCH}" && ./tavilyd
@@ -156,9 +156,9 @@ cd "tavilyd_${TAG#v}_${OS}_${ARCH}" && ./tavilyd
 Container images are published for the same tag (`linux/amd64`, `linux/arm64`):
 
 ```bash
-docker pull ghcr.io/codewith-aditya/tavilyd:v1.0.1
-docker pull ghcr.io/codewith-aditya/tavilyd-proxyrelay:v1.0.1
-docker pull ghcr.io/codewith-aditya/tavilyd-mcp:v1.0.1
+docker pull ghcr.io/codewith-aditya/astra-search:v1.0.1
+docker pull ghcr.io/codewith-aditya/astra-search-proxyrelay:v1.0.1
+docker pull ghcr.io/codewith-aditya/astra-search-mcp:v1.0.1
 ```
 
 Each archive holds the API server (`tavilyd`), the MCP adapter (`tavilyd-mcp`)
@@ -168,7 +168,7 @@ need — for example `tavilyd-mcp_1.0.1_windows_amd64.exe`, which is the MCP ada
 on its own:
 
 ```bash
-curl -LO "https://github.com/codewith-aditya/tavilyd/releases/download/$TAG/tavilyd-mcp_${TAG#v}_windows_amd64.exe"
+curl -LO "https://github.com/codewith-aditya/astra-search/releases/download/$TAG/tavilyd-mcp_${TAG#v}_windows_amd64.exe"
 ./tavilyd-mcp_1.0.1_windows_amd64.exe -http :8090      # or leave it in stdio mode
 ``` The binaries are `CGO_ENABLED=0`, so they run on distroless or
 scratch images. [RELEASING.md](RELEASING.md) covers tagging, the workflow and how
@@ -1172,7 +1172,7 @@ Dockerfile                    multi-stage static build → distroless nonroot
 ## Security
 
 Report vulnerabilities privately via
-[GitHub Security Advisories](https://github.com/codewith-aditya/tavilyd/security/advisories/new)
+[GitHub Security Advisories](https://github.com/codewith-aditya/astra-search/security/advisories/new)
 Do not open a public issue for a vulnerability. See
 [SECURITY.md](SECURITY.md) for scope, response targets and the operator
 hardening checklist.

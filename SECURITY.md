@@ -15,7 +15,7 @@ own patching and deployment.
 **Do not open a public GitHub issue for a security problem.**
 
 Preferred: open a private GitHub Security Advisory:
-https://github.com/codewith-aditya/tavilyd/security/advisories/new
+https://github.com/codewith-aditya/astra-search/security/advisories/new
 
 Use the private advisory form; never paste production API keys, proxy
 credentials or full page content into a public issue.
