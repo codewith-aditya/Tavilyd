@@ -415,6 +415,19 @@ if the heartbeat write fails the job is cancelled. Behind nginx, set
 `proxy_buffering off` and `proxy_read_timeout 600s` for `/research` or the proxy
 will buffer or cut the stream.
 
+### Job retention
+
+`RESEARCH_RESULT_TTL` expires the Redis copy of a job, not the Go heap:
+
+- `RESEARCH_JOB_TTL` (default `30m`) drops a finished job older than that; `0`
+  disables it, and a non-zero value below `1m` is rejected at startup.
+- `RESEARCH_MAX_JOBS` (default `500`) caps the map, oldest finished jobs first;
+  `0` disables it.
+- A queued or running job is never evicted, whatever its age.
+
+Eviction frees heap, not history: `GET /research/{id}` still answers from Redis
+until `RESEARCH_RESULT_TTL` (24 h) removes the stored copy.
+
 ## Idempotent retries
 
 Any `POST` accepts an `Idempotency-Key` header. The first call executes and its

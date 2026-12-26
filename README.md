@@ -577,6 +577,8 @@ defaults. Highlights:
 | `EXTRACT_CACHE_TTL` | `24h` | page cache |
 | `NEGATIVE_CACHE_TTL` | `5m` | failed-page cache |
 | `LRU_ENTRIES` | `2000` | in-process entries in front of Redis |
+| `RESEARCH_JOB_TTL` | `30m` | evict finished research jobs from the in-process map; 0 disables |
+| `RESEARCH_MAX_JOBS` | `500` | cap on in-process jobs, oldest finished dropped first; 0 disables |
 | `SEARXNG_CANDIDATE_PAD` | `8` | extra candidates fetched |
 | `FETCH_CONCURRENCY` | `12` | concurrent page fetches |
 | `FETCH_BASIC_TIMEOUT` / `FETCH_ADVANCED_TIMEOUT` | `2s` / `4s` | per-page budgets |

@@ -25,6 +25,18 @@ All notable changes to this project. The format follows
 - **A `last_seen` write can no longer undo a revocation.** The timestamp lives in
   its own hash (`apikeys:v1:seen`) and is written with a field-level `HSET`, so the
   record - and its `revoked` flag - is never rewritten by a background write.
+- **Research jobs no longer accumulate in memory.** `research.Manager` kept every
+  job it ever created in one Go map and nothing removed them: `RESEARCH_RESULT_TTL`
+  expires the Redis copy of a job, not the heap entry, so a deployment with
+  research enabled leaked one `Job` - the full report text included - per request
+  until it was restarted. Terminal jobs (completed, failed, cancelled) are now
+  dropped once older than `RESEARCH_JOB_TTL` (default `30m`, minimum `1m`, `0`
+  disables) and the map is capped by `RESEARCH_MAX_JOBS` (default `500`, `0`
+  disables), oldest finished first; a queued or running job is never evicted. A
+  sweeper runs every `RESEARCH_JOB_TTL/4` clamped to `[10s, 1m]` (`30s` when
+  eviction is disabled) and logs one line only when it removed something. Polling
+  is unchanged: `GET /research/{id}` still answers from Redis after an eviction,
+  until `RESEARCH_RESULT_TTL` removes the stored copy.
 
 ### Added
 

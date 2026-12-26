@@ -178,6 +178,14 @@ type Config struct {
 	ResearchMaxTokensMini   int
 	ResearchMaxTokensPro    int
 	ResearchCreateStatus    int
+	// ResearchJobTTL bounds the manager's in-memory job map: a job is evicted
+	// this long after it reached a terminal status. It is unrelated to
+	// ResearchResultTTL, which expires the Redis copy that GET falls back to.
+	// 0 disables time-based eviction.
+	ResearchJobTTL time.Duration
+	// ResearchMaxJobs caps that same map, dropping the oldest finished jobs
+	// first. 0 disables the cap.
+	ResearchMaxJobs int
 
 	// Observability
 	LogLevel     slog.Level
@@ -330,6 +338,8 @@ func LoadFrom(getenv func(string) string) (*Config, error) {
 		ResearchWorkers:         p.int("RESEARCH_WORKERS", 2),
 		ResearchQueue:           p.int("RESEARCH_QUEUE", 16),
 		ResearchResultTTL:       p.dur("RESEARCH_RESULT_TTL", 24*time.Hour),
+		ResearchJobTTL:          p.dur("RESEARCH_JOB_TTL", 30*time.Minute),
+		ResearchMaxJobs:         p.int("RESEARCH_MAX_JOBS", 500),
 		ResearchMaxJobsPerKey:   p.int("RESEARCH_MAX_JOBS_PER_KEY", 2),
 		ResearchDeadlineMini:    p.dur("RESEARCH_DEADLINE_MINI", 90*time.Second),
 		ResearchDeadlinePro:     p.dur("RESEARCH_DEADLINE_PRO", 300*time.Second),
@@ -578,6 +588,16 @@ func (c *Config) validate(p *parser) {
 	}
 	if c.ResearchCreateStatus != 200 && c.ResearchCreateStatus != 201 {
 		p.fail("RESEARCH_CREATE_STATUS must be 200 or 201")
+	}
+	// Checked even when research is disabled: these are typos, and a startup
+	// failure names them, whereas the first eviction is silent.
+	if c.ResearchJobTTL < 0 {
+		p.fail("RESEARCH_JOB_TTL must not be negative")
+	} else if c.ResearchJobTTL > 0 && c.ResearchJobTTL < time.Minute {
+		p.fail("RESEARCH_JOB_TTL must be at least 1m (or 0 to disable time-based eviction)")
+	}
+	if c.ResearchMaxJobs < 0 || c.ResearchMaxJobs > 100000 {
+		p.fail("RESEARCH_MAX_JOBS must be between 0 and 100000 (0 disables the cap)")
 	}
 	if c.ResearchEnabled {
 		if c.LLMBaseURL == "" {

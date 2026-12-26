@@ -155,6 +155,8 @@ startup. Defaults from `internal/config/config.go` plus compose-only vars.
 | `RESEARCH_DEADLINE_MINI` | `90*s` |
 | `RESEARCH_DEADLINE_PRO` | `300*s` |
 | `RESEARCH_ENABLED` | `set when LLM_BASE_URL is set` |
+| `RESEARCH_JOB_TTL` | `30*m` |
+| `RESEARCH_MAX_JOBS` | `500` (maximum `100000`; 0 disables the cap) |
 | `RESEARCH_MAX_JOBS_PER_KEY` | `2` |
 | `RESEARCH_MAX_LLM_CALLS_MINI` | `12` |
 | `RESEARCH_MAX_LLM_CALLS_PRO` | `40` |
@@ -316,6 +318,22 @@ REDIS_CLI=/f/tools/redis/redis-cli.exe bash scripts/e2e_keys_redis.sh
 - The extractor's fetch pool (`FETCH_CONCURRENCY`) is still created per call, so the
   cap limits *requests*, not the total sockets one request may open. That is the next
   step if a single crawl ever needs bounding.
+
+## Research job retention
+
+- **Heap and Redis retain separately.** `RESEARCH_JOB_TTL` (default `30m`) evicts a
+  finished job from the in-process map; `RESEARCH_RESULT_TTL` (default `24h`)
+  expires the Redis copy. Expiring Redis frees no heap, so before the map was
+  bounded a research-enabled deployment leaked one `Job` - full report text
+  included - per request until the process restarted.
+- **Only terminal jobs go.** Completed/failed/cancelled ones are evicted; a queued
+  or running job stays whatever its age. `RESEARCH_MAX_JOBS` (default `500`) is the
+  backstop: past the cap the oldest finished jobs are dropped. `0` disables either
+  setting on its own, a non-zero `RESEARCH_JOB_TTL` below `1m` fails startup, and
+  `RESEARCH_MAX_JOBS` above `100000` is rejected as a typo.
+- **The sweeper** runs every `RESEARCH_JOB_TTL/4` clamped to `[10s, 1m]` (`30s` when
+  eviction is disabled) and logs one line per sweep that removed something, so a
+  quiet log means nothing was evicted, not that the sweeper stopped.
 
 ## Usage accounting (per key)
 

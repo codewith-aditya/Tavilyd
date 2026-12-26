@@ -24,11 +24,15 @@ type Manager struct {
 	mu     sync.Mutex
 	active map[string]*activeJob
 	jobs   map[string]*Job
-	subs   map[string]map[chan Event]struct{}
-	counts map[string]int
-	wg     sync.WaitGroup
-	root   context.Context
-	cancel context.CancelFunc
+	// finished holds the moment each job reached a terminal status. It lives
+	// here rather than on Job so the JSON body of GET /research/{id} keeps the
+	// shape its OpenAPI contract test pins.
+	finished map[string]time.Time
+	subs     map[string]map[chan Event]struct{}
+	counts   map[string]int
+	wg       sync.WaitGroup
+	root     context.Context
+	cancel   context.CancelFunc
 }
 
 type activeJob struct {
@@ -39,24 +43,28 @@ type activeJob struct {
 func NewManager(cfg *config.Config, client *llm.Client, tools Tools, store *Store, log *slog.Logger) *Manager {
 	return &Manager{
 		cfg: cfg, llm: client, tools: tools, store: store, log: log,
-		queue:  make(chan *Job, cfg.ResearchQueue),
-		active: make(map[string]*activeJob),
-		jobs:   make(map[string]*Job),
-		subs:   make(map[string]map[chan Event]struct{}),
-		counts: make(map[string]int),
+		queue:    make(chan *Job, cfg.ResearchQueue),
+		active:   make(map[string]*activeJob),
+		jobs:     make(map[string]*Job),
+		finished: make(map[string]time.Time),
+		subs:     make(map[string]map[chan Event]struct{}),
+		counts:   make(map[string]int),
 	}
 }
 
-// Start launches the worker pool.
+// Start launches the worker pool and the job sweeper.
 func (m *Manager) Start(parent context.Context) {
 	m.root, m.cancel = context.WithCancel(parent)
 	for i := 0; i < m.cfg.ResearchWorkers; i++ {
 		m.wg.Add(1)
 		go m.worker(i)
 	}
+	m.wg.Add(1)
+	go m.sweeper()
 }
 
-// Close stops workers and fails queued jobs.
+// Close stops the worker pool and the sweeper. Jobs still sitting in the queue
+// keep their pending status and are only bounded by the store's TTL.
 func (m *Manager) Close() {
 	if m.cancel != nil {
 		m.cancel()
@@ -124,7 +132,9 @@ func (m *Manager) Cancel(id string) {
 	}
 }
 
-// Get returns the live job if present, else the stored one.
+// Get returns the live job if present, else the stored one. An evicted job is
+// not gone for callers: it is still served from the store until its result TTL
+// expires, which is why eviction changes nothing here.
 func (m *Manager) Get(ctx context.Context, id string) (*Job, error) {
 	if m == nil || m.store == nil {
 		return nil, ErrNotFound
@@ -194,6 +204,7 @@ func (m *Manager) run(job *Job) {
 
 	m.mu.Lock()
 	delete(m.active, job.ID)
+	m.recordFinishLocked(job)
 	if m.counts[job.Key] > 0 {
 		m.counts[job.Key]--
 	}
