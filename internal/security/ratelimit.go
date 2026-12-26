@@ -1,6 +1,7 @@
 package security
 
 import (
+	"context"
 	"sync"
 	"time"
 
@@ -45,7 +46,11 @@ func NewRateLimiter(rps float64, burst int, ttl time.Duration) *RateLimiter {
 func (r *RateLimiter) Enabled() bool { return r != nil && r.limit > 0 }
 
 // Allow consumes one token for key. When refused it returns a Retry-After hint.
-func (r *RateLimiter) Allow(key string) (bool, time.Duration) {
+//
+// The context is accepted and ignored: this bucket lives in memory, so there is
+// nothing that can block. The parameter exists because the shared Redis limiter
+// implements the same interface and does need it.
+func (r *RateLimiter) Allow(_ context.Context, key string) (bool, time.Duration) {
 	if !r.Enabled() {
 		return true, 0
 	}

@@ -153,6 +153,39 @@ A missing, invalid or rotated `Authorization` header is bucketed per peer
 address instead, so inventing keys does not create fresh quota. Raise
 `RATE_LIMIT_RPS`/`RATE_LIMIT_BURST` in `.env` and restart to change them.
 
+#### One bucket per deployment (`RATE_LIMIT_BACKEND=redis`)
+
+The default bucket lives in the process, which is exact and free - and wrong as soon
+as there are two replicas, because each one allows the configured rate on its own.
+With a load balancer in front, a caller then gets `2 x RATE_LIMIT_RPS` and an
+uneven share of them.
+
+Set `RATE_LIMIT_BACKEND=redis` to keep the bucket in Redis instead. The algorithm is
+the same token bucket (`x/time/rate` semantics): continuous refill, burst up to
+`RATE_LIMIT_BURST`, `Retry-After` computed from the tokens actually left. What
+changes is that every replica consults the same hash:
+
+| behaviour | `local` | `redis` |
+|---|---|---|
+| limit per deployment | `rps x replicas` | `rps` |
+| extra latency per request | none | one Redis round trip (sub-millisecond locally) |
+| Redis outage | unaffected | requests are **allowed** and counted |
+
+Two details are deliberate:
+
+- **Fail open.** A rate limiter is a fairness mechanism; turning a Redis outage into
+  a 429 storm is the wrong trade. Failures are counted in
+  `tavilyd_rate_limit_fallback_total`, logged once per 30s, and remembered for a
+  5s cooldown. Each `EVAL` also carries a 120ms deadline: measured against a dead
+  port that is 126ms for the first request after a cooldown and 3ms for the rest,
+  instead of 1.7s per request while the client's dial retries pile up.
+- **Bucket expiry.** Each bucket expires once it would be full again (plus a minute),
+  so Redis does not accumulate a key per credential that ever connected.
+
+Verify a shared budget from one shell: with `RATE_LIMIT_BURST=3` and
+`RATE_LIMIT_BACKEND=redis`, three requests can be spread across two replicas and the
+fourth is refused by both.
+
 ### Concurrency cap on `/crawl` and `/map`
 
 A rate limit bounds requests *per second*; it says nothing about how many are

@@ -90,6 +90,9 @@ func TestLoadRejectsInvalidValues(t *testing.T) {
 		"key cache ttl too big": {"KEY_CACHE_TTL": "1h"},
 		"key cache ttl zero":    {"KEY_CACHE_TTL": "0s"},
 		"max api keys zero":     {"MAX_API_KEYS": "0"},
+		// The limiter backend is an either/or: a typo must not silently fall back to
+		// a per-process bucket under a load balancer.
+		"bad rate limit backend": {"RATE_LIMIT_BACKEND": "memcached"},
 	}
 	for name, env := range cases {
 		if _, err := LoadFrom(envMap(env)); err == nil {
@@ -109,20 +112,30 @@ func TestKeyManagementSettings(t *testing.T) {
 	if cfg.AdminKey != "" {
 		t.Fatalf("ADMIN_KEY default = %q, want empty (the routes must stay unmounted)", cfg.AdminKey)
 	}
+	if cfg.RateLimitBackend != "local" {
+		// The default has to stay per-process: switching a single-replica deployment
+		// onto a Redis round trip per request without being asked would be a
+		// latency change disguised as a default.
+		t.Fatalf("RATE_LIMIT_BACKEND default = %q, want local", cfg.RateLimitBackend)
+	}
 	if cfg.KeyPrefix != "tvly-" || cfg.KeyCacheTTL != 30*time.Second || cfg.MaxAPIKeys != 500 {
 		t.Fatalf("key defaults = prefix %q, ttl %s, max %d; want tvly-, 30s, 500",
 			cfg.KeyPrefix, cfg.KeyCacheTTL, cfg.MaxAPIKeys)
 	}
 
 	cfg, err = LoadFrom(envMap(map[string]string{
-		"ADMIN_KEY":     "0123456789abcdef0123",
-		"REDIS_URL":     "redis://localhost:6379",
-		"KEY_PREFIX":    "acme_",
-		"KEY_CACHE_TTL": "5s",
-		"MAX_API_KEYS":  "25",
+		"ADMIN_KEY":          "0123456789abcdef0123",
+		"REDIS_URL":          "redis://localhost:6379",
+		"RATE_LIMIT_BACKEND": "redis",
+		"KEY_PREFIX":         "acme_",
+		"KEY_CACHE_TTL":      "5s",
+		"MAX_API_KEYS":       "25",
 	}))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
+	}
+	if cfg.RateLimitBackend != "redis" {
+		t.Fatalf("RATE_LIMIT_BACKEND = %q, want redis", cfg.RateLimitBackend)
 	}
 	if cfg.AdminKey != "0123456789abcdef0123" {
 		t.Fatalf("admin key = %q", cfg.AdminKey)

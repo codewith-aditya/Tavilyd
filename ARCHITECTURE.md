@@ -190,6 +190,7 @@ is kept on; Tavily endpoints retain the 6 s hard budget. Failures in
 | candidate pool | 2 × max_results, initial max_results + 2 |
 | proxy retry budget | 1 per page |
 | crawl/map concurrency per caller | 2 (`KEY_CRAWL_CONCURRENCY`, 0 disables) |
+| rate-limit backend | `local` in-process bucket, or `redis` for one shared bucket |
 | key snapshot trust window | 30 s (`KEY_CACHE_TTL`) |
 
 Every outbound call takes a context. Goroutine lifetimes are bounded by the
@@ -348,8 +349,10 @@ duplicates are collapsed in-process with `singleflight` before the handler runs.
 - The Exa facade is not Exa's neural index: no `summary` synthesis, no
   pagination, and `numResults` is capped at 20. It gets an 8 s deadline so
   image extraction can finish.
-- The rate limiter and the per-caller crawl/map cap both count in memory: `N`
-  replicas allow `N` times the configured limit until they move into Redis.
+- The rate limiter counts in memory by default: `N` replicas allow `N` times the
+  configured limit. `RATE_LIMIT_BACKEND=redis` removes that for the request rate
+  (one shared token bucket, fail-open on a Redis outage); the per-caller crawl/map
+  cap is still per process and is the remaining piece of the same work item.
 - Managed keys live in Redis, which is a cache. Losing that instance loses the key
   records (a Redis restart with persistence loses nothing); Postgres as the system
   of record for identity is the roadmap item that fixes it.

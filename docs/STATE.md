@@ -144,6 +144,7 @@ startup. Defaults from `internal/config/config.go` plus compose-only vars.
 | `CREDIT_LIMIT_MONTHLY` | `0` (cap used when `CREDIT_LIMIT_PERIOD=month`) |
 | `IDEMPOTENCY_TTL` | `24h` (replay window for `Idempotency-Key`; 0 disables) |
 | `KEY_CRAWL_CONCURRENCY` | `2` (simultaneous crawl+map per key; 0 disables, per process) |
+| `RATE_LIMIT_BACKEND` | `local` (`redis` = one shared bucket for the deployment) |
 | `RATE_LIMIT_BURST` | `20` |
 | `RATE_LIMIT_RPS` | `10` |
 | `RAW_CONTENT_MAX_CHARS` | `60000` |
@@ -276,6 +277,29 @@ REDIS_CLI=/f/tools/redis/redis-cli.exe bash scripts/e2e_keys_redis.sh
 - A second SIGTERM/SIGINT cancels `requestCtx` and closes connections immediately.
 - Covered by `cmd/server/main_test.go`, including a control case that fails if the
   request context is ever wired back to the signal context.
+
+## Rate limiting
+
+- `RATE_LIMIT_BACKEND=local` (default) keeps a token bucket per process:
+  `x/time/rate`, burst `RATE_LIMIT_BURST`, refill `RATE_LIMIT_RPS`, idle buckets
+  pruned every half TTL.
+- `RATE_LIMIT_BACKEND=redis` puts the same bucket in Redis
+  (`internal/security/redislimit.go`, one Lua script, one hash per caller named
+  `rl:v1:<8-byte hash>` so peer addresses never appear in the keyspace). Needed as
+  soon as there is more than one replica: per-process buckets multiply the limit.
+- The shared limiter **fails open**: a Redis error allows the request, increments
+  `fallbacks` (also exported as `tavilyd_rate_limit_fallback_total`), logs at most
+  once per 30s, and starts a 5s cooldown during which Redis is not contacted at all.
+- Latency is bounded, measured, not assumed: `MaxRetries=0`, `DialTimeout` 50ms, and
+  a **120ms context deadline around each `EVAL`**. Without that deadline the client's
+  own pool-level dial retry loop cost 1.7s per failed call; cancelling the context
+  ends it. Measured against a dead port: 126ms for the first call after a cooldown,
+  3ms for the rest.
+- Buckets expire after their refill window plus a minute, so Redis does not grow a
+  key per credential that ever connected.
+- Integration tests run when `TAVILYD_TEST_REDIS_URL` is set and skip otherwise, so
+  `go test ./...` stays offline:
+  `TAVILYD_TEST_REDIS_URL=redis://127.0.0.1:6379/9 go test ./internal/security/ -run RedisLimiter`.
 
 ## Concurrency (crawl and map)
 

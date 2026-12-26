@@ -567,6 +567,7 @@ defaults. Highlights:
 | `API_KEY` | empty (auth off) | comma-separated bearer keys |
 | `REQUEST_DEADLINE` | `6s` | hard per-request budget |
 | `RATE_LIMIT_RPS` / `_BURST` | `10` / `20` | per-key token bucket; 0 disables |
+| `RATE_LIMIT_BACKEND` | `local` | `local` = one bucket per process, `redis` = one bucket for the deployment |
 | `KEY_CRAWL_CONCURRENCY` | `2` | simultaneous `/crawl` + `/map` per key; 0 disables |
 | `CREDIT_LIMIT` | `0` | all-time per-key credit cap; 0 = unlimited, 402 when exceeded |
 | `CREDIT_LIMIT_PERIOD` | `all` | quota window: `all` (lifetime) or `month` (calendar month, UTC) |

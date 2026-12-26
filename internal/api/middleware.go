@@ -173,14 +173,14 @@ func AccessLogMiddleware(log *slog.Logger, m *observability.Metrics, routeOf fun
 }
 
 // RateLimitMiddleware applies the per-key token bucket.
-func RateLimitMiddleware(limiter *security.RateLimiter, m *observability.Metrics) func(http.Handler) http.Handler {
+func RateLimitMiddleware(limiter security.Limiter, m *observability.Metrics) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if limiter == nil || !limiter.Enabled() || isHealthPath(r.URL.Path) {
 				next.ServeHTTP(w, r)
 				return
 			}
-			ok, retry := limiter.Allow(rateLimitKey(r))
+			ok, retry := limiter.Allow(r.Context(), rateLimitKey(r))
 			if !ok {
 				if m != nil {
 					m.RateLimited.Inc()

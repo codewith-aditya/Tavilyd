@@ -69,7 +69,7 @@ type Server struct {
 	keyStore      *security.KeyStore
 	// concurrency caps simultaneous /crawl and /map work per caller.
 	concurrency     *security.Concurrency
-	limiter         *security.RateLimiter
+	limiter         security.Limiter
 	proxy           *proxy.Engine
 	research        ResearchManager
 	llm             *llm.Client
@@ -99,7 +99,7 @@ type Deps struct {
 	AdminAuth     *security.Authenticator
 	KeyStore      *security.KeyStore
 	Concurrency   *security.Concurrency
-	Limiter       *security.RateLimiter
+	Limiter       security.Limiter
 	Proxy         *proxy.Engine
 	Research      ResearchManager
 	LLM           *llm.Client

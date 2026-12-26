@@ -132,7 +132,12 @@ type Config struct {
 	// 0 disables the cap. The counter is per process, so N replicas allow N times
 	// this number until the limiter moves into Redis.
 	KeyCrawlConcurrency int
-	CreditLimit         int
+	// RateLimitBackend chooses where the token bucket lives. "local" keeps one
+	// bucket per process, which is exact and free on a single replica. "redis"
+	// shares one bucket across replicas, because two processes each allowing the
+	// configured rps means the customer gets twice the limit.
+	RateLimitBackend string
+	CreditLimit      int
 	// CreditLimitPeriod selects which bucket the quota is measured over:
 	// "all" (lifetime, default) or "month" (calendar month, UTC). The monthly
 	// bucket resets by construction, so no cron job is involved.
@@ -300,6 +305,7 @@ func LoadFrom(getenv func(string) string) (*Config, error) {
 		RateLimitRPS:        p.float("RATE_LIMIT_RPS", 10),
 		RateLimitBurst:      p.int("RATE_LIMIT_BURST", 20),
 		KeyCrawlConcurrency: p.int("KEY_CRAWL_CONCURRENCY", 2),
+		RateLimitBackend:    strings.ToLower(p.str("RATE_LIMIT_BACKEND", "local")),
 		CreditLimit:         p.int("CREDIT_LIMIT", 0),
 		CreditLimitPeriod:   strings.ToLower(p.str("CREDIT_LIMIT_PERIOD", "all")),
 		CreditLimitMonthly:  p.int("CREDIT_LIMIT_MONTHLY", 0),
@@ -480,6 +486,11 @@ func (c *Config) validate(p *parser) {
 	}
 	if c.RateLimitRPS < 0 || c.RateLimitBurst < 1 {
 		p.fail("RATE_LIMIT_RPS must be >= 0 and RATE_LIMIT_BURST >= 1")
+	}
+	switch c.RateLimitBackend {
+	case "local", "redis":
+	default:
+		p.fail("RATE_LIMIT_BACKEND must be one of: local, redis")
 	}
 	if c.KeyCrawlConcurrency < 0 || c.KeyCrawlConcurrency > 64 {
 		// 64 simultaneous crawls from one key is already far past what the fetch

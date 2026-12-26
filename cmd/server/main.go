@@ -159,6 +159,12 @@ func run() error {
 			"revocation_latency", cfg.KeyCacheTTL.String())
 	}
 
+	rateLimiter, closeLimiter, err := buildRateLimiter(cfg, log, metrics)
+	if err != nil {
+		return fmt.Errorf("rate limiter: %w", err)
+	}
+	defer closeLimiter()
+
 	// One tracker per process, shared by every request: the cap is about what this
 	// instance is doing, not about what a single request asked for.
 	crawlConcurrency := security.NewConcurrency(cfg.KeyCrawlConcurrency)
@@ -217,7 +223,7 @@ func run() error {
 		AdminAuth:   adminAuth,
 		KeyStore:    keyStore,
 		Concurrency: crawlConcurrency,
-		Limiter:     security.NewRateLimiter(cfg.RateLimitRPS, cfg.RateLimitBurst, 10*time.Minute),
+		Limiter:     rateLimiter,
 		Proxy:       proxyEngine,
 		LLM:         llmClient,
 		Usage:       usageStore,
@@ -311,6 +317,40 @@ func run() error {
 	internal.stop(shutdownCtx)
 	log.Info("stopped")
 	return nil
+}
+
+// buildRateLimiter picks where the token bucket lives.
+//
+// The local bucket is exact, costs nothing and is the right default on one replica.
+// On two, each process allows the configured rps on its own, so a caller landing on
+// both gets double the limit - which is why "redis" exists and why the choice is
+// explicit rather than inferred from the presence of REDIS_URL.
+func buildRateLimiter(cfg *config.Config, log *slog.Logger, metrics *observability.Metrics) (security.Limiter, func(), error) {
+	if cfg.RateLimitBackend == "redis" {
+		limiter, err := security.NewRedisLimiter(cfg.RedisURL, cfg.RateLimitRPS, cfg.RateLimitBurst, log)
+		if err != nil {
+			return nil, nil, err
+		}
+		// Fail-open decisions have to be visible: silently allowing traffic because
+		// Redis is down is exactly the kind of degradation nobody notices until it
+		// matters. The counter lives in the limiter, so it is registered here.
+		if metrics != nil {
+			if err := metrics.RegisterCounterFunc(
+				"tavilyd_rate_limit_fallback_total",
+				"Requests allowed because the shared rate limiter could not read Redis.",
+				func() float64 { return float64(limiter.Fallbacks()) },
+			); err != nil {
+				log.Warn("rate limit fallback metric not registered", "error", err)
+			}
+		}
+		log.Info("rate limiting is shared across replicas",
+			"backend", "redis", "rps", cfg.RateLimitRPS, "burst", cfg.RateLimitBurst)
+		return limiter, func() { _ = limiter.Close() }, nil
+	}
+	log.Info("rate limiting is per process",
+		"backend", "local", "rps", cfg.RateLimitRPS, "burst", cfg.RateLimitBurst,
+		"note", "two replicas would allow twice this limit")
+	return security.NewRateLimiter(cfg.RateLimitRPS, cfg.RateLimitBurst, 10*time.Minute), func() {}, nil
 }
 
 // newRequestContext returns the parent context for every HTTP request.

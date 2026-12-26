@@ -40,6 +40,23 @@ type Metrics struct {
 	EnginesUsed        prometheus.Histogram
 }
 
+// RegisterCounterFunc exposes a value the process computes itself - an atomic
+// counter living inside a component - as a Prometheus counter.
+//
+// It exists for gauges that are not produced by an event the metric layer can see:
+// the shared rate limiter cannot import this package, so it counts fallbacks itself
+// and this reads them. Registering twice is an error, which is the behaviour we
+// want: two sources for one metric name is a bug, not a merge.
+func (m *Metrics) RegisterCounterFunc(name, help string, value func() float64) error {
+	if m == nil || m.Registry == nil {
+		return nil
+	}
+	return m.Registry.Register(prometheus.NewCounterFunc(prometheus.CounterOpts{
+		Name: name,
+		Help: help,
+	}, value))
+}
+
 // NewMetrics builds a metrics set on its own registry (safe for tests).
 func NewMetrics() *Metrics {
 	reg := prometheus.NewRegistry()

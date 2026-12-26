@@ -28,6 +28,15 @@ All notable changes to this project. The format follows
 
 ### Added
 
+- **Optional shared rate limiting (`RATE_LIMIT_BACKEND=redis`).** The token bucket
+  can live in Redis, so two replicas enforce one limit instead of two. Same
+  algorithm and headers as the local bucket; the difference is that `rps` is now a
+  deployment-wide number. It fails open on a Redis error (counted in
+  `tavilyd_rate_limit_fallback_total`, logged once per 30s, with a 5s cooldown and a
+  120ms deadline per call: measured 126ms once per cooldown window instead of 1.7s
+  per request), and buckets expire so the keyspace stays proportional to active
+  callers. `local` stays the default: it is
+  exact, free, and correct on a single replica.
 - **Per-key concurrency cap on `/crawl` and `/map`.** `KEY_CRAWL_CONCURRENCY`
   (default `2`, `0` disables) limits how many of those two fan-out requests one
   caller may have running at once; the excess is refused with `429`,

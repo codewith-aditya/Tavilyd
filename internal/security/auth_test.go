@@ -1,6 +1,7 @@
 package security
 
 import (
+	"context"
 	"testing"
 	"time"
 )
@@ -43,15 +44,15 @@ func TestRateLimiterBurstThenRefusal(t *testing.T) {
 	now := time.Unix(1700000000, 0)
 	r.now = func() time.Time { return now }
 
-	ok, _ := r.Allow("k")
+	ok, _ := r.Allow(context.Background(), "k")
 	if !ok {
 		t.Fatal("first request should pass")
 	}
-	ok, _ = r.Allow("k")
+	ok, _ = r.Allow(context.Background(), "k")
 	if !ok {
 		t.Fatal("second request should pass")
 	}
-	ok, retry := r.Allow("k")
+	ok, retry := r.Allow(context.Background(), "k")
 	if ok {
 		t.Fatal("third request should be limited")
 	}
@@ -59,7 +60,7 @@ func TestRateLimiterBurstThenRefusal(t *testing.T) {
 		t.Fatalf("expected a positive retry hint, got %v", retry)
 	}
 	// A different key has its own bucket.
-	if ok, _ := r.Allow("other"); !ok {
+	if ok, _ := r.Allow(context.Background(), "other"); !ok {
 		t.Fatal("independent key should not be limited")
 	}
 }
@@ -67,7 +68,7 @@ func TestRateLimiterBurstThenRefusal(t *testing.T) {
 func TestRateLimiterDisabled(t *testing.T) {
 	r := NewRateLimiter(0, 1, time.Minute)
 	for i := 0; i < 100; i++ {
-		if ok, _ := r.Allow("k"); !ok {
+		if ok, _ := r.Allow(context.Background(), "k"); !ok {
 			t.Fatal("disabled limiter must always allow")
 		}
 	}
@@ -77,10 +78,10 @@ func TestRateLimiterPrunesIdleBuckets(t *testing.T) {
 	r := NewRateLimiter(100, 10, time.Minute)
 	now := time.Unix(1700000000, 0)
 	r.now = func() time.Time { return now }
-	r.Allow("a")
-	r.Allow("b")
+	r.Allow(context.Background(), "a")
+	r.Allow(context.Background(), "b")
 	now = now.Add(2 * time.Minute)
-	r.Allow("c")
+	r.Allow(context.Background(), "c")
 	r.mu.Lock()
 	n := len(r.buckets)
 	r.mu.Unlock()
