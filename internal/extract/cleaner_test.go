@@ -260,17 +260,20 @@ func TestCleanLatency(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 10ms is the target, but this is a wall-clock assertion on shared hardware:
-	// a strict limit turns every busy CI runner red. Guard against order-of-
-	// magnitude regressions instead; the benchmark carries the real budget.
-	limit := 40 * time.Millisecond
+	// 10 ms is the target, but a wall-clock assertion is a flake generator: the
+	// race detector alone multiplies this by 10-20x, and a shared CI runner is
+	// not a benchmark. Fail only on an order-of-magnitude regression (a runaway
+	// regex or an accidental O(n^2) pass) and leave the real budget to
+	// BenchmarkCleanMarkdown, which runs on quiet hardware.
+	limit := 250 * time.Millisecond
 	if raceDetector {
-		limit = 150 * time.Millisecond
+		limit = 2 * time.Second
 	}
+	t.Logf("cleaned kodekloud in %v, removed %d bytes across %d rules (guard %v)",
+		art.CleanDuration, totalRemoved(art.Clean), len(art.Clean), limit)
 	if art.CleanDuration > limit {
-		t.Fatalf("cleaning took %v, want < %v", art.CleanDuration, limit)
+		t.Fatalf("cleaning took %v, expected well under %v", art.CleanDuration, limit)
 	}
-	t.Logf("cleaned kodekloud in %v, removed %d bytes across %d rules", art.CleanDuration, totalRemoved(art.Clean), len(art.Clean))
 }
 
 func totalRemoved(r CleanReport) int64 {
