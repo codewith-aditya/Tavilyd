@@ -123,6 +123,30 @@ func run() error {
 	}
 	defer func() { _ = usageStore.Close() }()
 
+	// Key management is opt-in. Without ADMIN_KEY there is no administrative
+	// surface, no Redis read on the auth path and nothing new to defend, which is
+	// what a single-tenant deployment wants.
+	var (
+		keyStore  *security.KeyStore
+		adminAuth *security.Authenticator
+	)
+	if cfg.AdminKey != "" {
+		backend, berr := security.NewRedisKeyBackend(cfg.RedisURL)
+		if berr != nil {
+			return fmt.Errorf("api key store: %w", berr)
+		}
+		keyStore = security.NewKeyStore(backend, security.Config{
+			Prefix:   cfg.KeyPrefix,
+			CacheTTL: cfg.KeyCacheTTL,
+			MaxKeys:  cfg.MaxAPIKeys,
+		}, log)
+		defer func() { _ = keyStore.Close() }()
+		adminAuth = security.NewAuthenticator([]string{cfg.AdminKey})
+		log.Info("api key management enabled",
+			"prefix", cfg.KeyPrefix, "max_keys", cfg.MaxAPIKeys,
+			"revocation_latency", cfg.KeyCacheTTL.String())
+	}
+
 	guard := security.NewGuard(cfg.AllowPrivateIPs, 4*time.Second)
 	if err := guard.SetAllowlist(cfg.SSRFAllowlist); err != nil {
 		return fmt.Errorf("ssrf allowlist: %w", err)
@@ -170,11 +194,13 @@ func run() error {
 	deps := api.Deps{
 		Config: cfg, Log: log, Metrics: metrics, Cache: cacheStore, Searcher: searcher, SearcherProxy: searcherProxy,
 		Extractor: extractor, Scorer: scorer, Chunker: chunker,
-		Auth:    security.NewAuthenticator(cfg.APIKeys),
-		Limiter: security.NewRateLimiter(cfg.RateLimitRPS, cfg.RateLimitBurst, 10*time.Minute),
-		Proxy:   proxyEngine,
-		LLM:     llmClient,
-		Usage:   usageStore,
+		Auth:      security.NewAuthenticator(cfg.APIKeys),
+		AdminAuth: adminAuth,
+		KeyStore:  keyStore,
+		Limiter:   security.NewRateLimiter(cfg.RateLimitRPS, cfg.RateLimitBurst, 10*time.Minute),
+		Proxy:     proxyEngine,
+		LLM:       llmClient,
+		Usage:     usageStore,
 	}
 	// A nil *research.Manager stored in the interface is not a nil interface, so
 	// the handlers' `research == nil` guard would miss it and panic on Get.

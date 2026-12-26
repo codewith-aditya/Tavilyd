@@ -60,6 +60,12 @@ var replayableHeaders = []string{
 	"X-Credits-Remaining",
 }
 
+// isAdminSurfacePath reports whether p belongs to the administrative API, whose
+// responses carry secrets and must never be stored or replayed.
+func isAdminSurfacePath(p string) bool {
+	return p == "/keys" || strings.HasPrefix(p, "/keys/")
+}
+
 // idempotencyStore is the subset of the cache used here. *cache.Cache satisfies
 // it; tests use an in-memory map so they do not need Redis.
 type idempotencyStore interface {
@@ -103,6 +109,14 @@ func newIdempotencyMiddleware(store idempotencyStore, ttl time.Duration, maxBody
 func (m *idempotencyMiddleware) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if m == nil || m.store == nil || m.ttl <= 0 || r.Method != http.MethodPost {
+			next.ServeHTTP(w, r)
+			return
+		}
+		// Administrative responses are never replayed. POST /keys answers with a
+		// plaintext secret and authorises inside the handler, which a replay skips
+		// by design: storing that 201 would put a usable key in Redis for the whole
+		// IDEMPOTENCY_TTL and hand it to any caller who guessed the idempotency key.
+		if isAdminSurfacePath(r.URL.Path) {
 			next.ServeHTTP(w, r)
 			return
 		}

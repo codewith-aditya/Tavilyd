@@ -53,6 +53,8 @@ type Server struct {
 	scorer          *rerank.Scorer
 	chunker         *rerank.Chunker
 	auth            *security.Authenticator
+	adminAuth       *security.Authenticator
+	keyStore        *security.KeyStore
 	limiter         *security.RateLimiter
 	proxy           *proxy.Engine
 	research        ResearchManager
@@ -80,6 +82,8 @@ type Deps struct {
 	Scorer        *rerank.Scorer
 	Chunker       *rerank.Chunker
 	Auth          *security.Authenticator
+	AdminAuth     *security.Authenticator
+	KeyStore      *security.KeyStore
 	Limiter       *security.RateLimiter
 	Proxy         *proxy.Engine
 	Research      ResearchManager
@@ -92,7 +96,8 @@ func NewServer(d Deps) *Server {
 	srv := &Server{
 		cfg: d.Config, log: d.Log, metrics: d.Metrics, cache: d.Cache,
 		searcher: d.Searcher, searcherProxy: d.SearcherProxy, extractor: d.Extractor, scorer: d.Scorer,
-		chunker: d.Chunker, auth: d.Auth, limiter: d.Limiter, proxy: d.Proxy,
+		chunker: d.Chunker, auth: d.Auth, adminAuth: d.AdminAuth, keyStore: d.KeyStore,
+		limiter: d.Limiter, proxy: d.Proxy,
 		research: d.Research, llm: d.LLM, usage: d.Usage, started: time.Now(),
 		engineCooldown: map[string]time.Time{},
 	}

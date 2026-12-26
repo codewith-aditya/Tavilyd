@@ -83,11 +83,58 @@ func TestLoadRejectsInvalidValues(t *testing.T) {
 		"bad token cap":    {"CLEAN_MAX_TOKEN_CHARS": "10"},
 		"missing cta file": {"CLEAN_CTA_PHRASES_FILE": "/nonexistent/cta.txt"},
 		"chunk totals":     {"MAX_CHUNKS_TOTAL": "5", "MAX_CHUNKS_PER_PAGE": "10"},
+		// Key management: the admin credential can mint keys for every customer,
+		// so a short one is a configuration error rather than a warning. 15
+		// characters is the boundary immediately below the documented minimum.
+		"admin key too short":   {"ADMIN_KEY": "0123456789abcde"},
+		"key cache ttl too big": {"KEY_CACHE_TTL": "1h"},
+		"key cache ttl zero":    {"KEY_CACHE_TTL": "0s"},
+		"max api keys zero":     {"MAX_API_KEYS": "0"},
 	}
 	for name, env := range cases {
 		if _, err := LoadFrom(envMap(env)); err == nil {
 			t.Errorf("%s: expected an error", name)
 		}
+	}
+}
+
+// TestKeyManagementSettings pins the four new knobs: an off-by-default
+// administrative surface, a recognisable key prefix, and the two limits that keep
+// the store bounded and revocation prompt.
+func TestKeyManagementSettings(t *testing.T) {
+	cfg, err := LoadFrom(envMap(map[string]string{}))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cfg.AdminKey != "" {
+		t.Fatalf("ADMIN_KEY default = %q, want empty (the routes must stay unmounted)", cfg.AdminKey)
+	}
+	if cfg.KeyPrefix != "tvly-" || cfg.KeyCacheTTL != 30*time.Second || cfg.MaxAPIKeys != 500 {
+		t.Fatalf("key defaults = prefix %q, ttl %s, max %d; want tvly-, 30s, 500",
+			cfg.KeyPrefix, cfg.KeyCacheTTL, cfg.MaxAPIKeys)
+	}
+
+	cfg, err = LoadFrom(envMap(map[string]string{
+		"ADMIN_KEY":     "0123456789abcdef0123",
+		"REDIS_URL":     "redis://localhost:6379",
+		"KEY_PREFIX":    "acme_",
+		"KEY_CACHE_TTL": "5s",
+		"MAX_API_KEYS":  "25",
+	}))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cfg.AdminKey != "0123456789abcdef0123" {
+		t.Fatalf("admin key = %q", cfg.AdminKey)
+	}
+	if cfg.KeyPrefix != "acme_" || cfg.KeyCacheTTL != 5*time.Second || cfg.MaxAPIKeys != 25 {
+		t.Fatalf("key overrides = prefix %q, ttl %s, max %d",
+			cfg.KeyPrefix, cfg.KeyCacheTTL, cfg.MaxAPIKeys)
+	}
+	// The store shares the Redis the rest of the service already uses, so enabling
+	// the admin surface must not demand a second URL.
+	if cfg.RedisURL == "" {
+		t.Fatal("ADMIN_KEY blanked REDIS_URL; the key store needs the shared Redis")
 	}
 }
 

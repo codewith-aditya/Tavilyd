@@ -199,6 +199,25 @@ startup. Defaults from `internal/config/config.go` plus compose-only vars.
 | `TAVILYD_VERSION` | `1.0.0` |
 | `TAVILY_API_KEY` | `(unset; eval comparison only)` |
 
+## Key management (managed keys)
+
+- Off by default. `ADMIN_KEY` (16+ chars) plus `REDIS_URL` mounts `POST /keys`,
+  `GET /keys` and `DELETE /keys/{id}`; without it the routes 404.
+- Records live in one Redis hash (`apikeys:v1`), addressed by the first 16 hex
+  characters of the SHA-256 of the token. The secret is never stored, so the
+  plaintext exists only in the `201` response.
+- Auth accepts an `API_KEY` bootstrap key or a managed key. Env keys are checked
+  first because they cost no Redis read; both end up with the same identity.
+- A loaded snapshot is trusted for `KEY_CACHE_TTL` (default `30s`), which is the
+  worst-case revocation delay on a replica that did not perform the revoke. A
+  create or revoke refreshes the local snapshot immediately.
+- `MAX_API_KEYS` (default `500`) caps stored records, revoked ones included; a
+  full store answers `409`, an unreachable store answers `503`, an unknown or
+  wrong admin credential answers `401`.
+- `ADMIN_KEY` is not a customer key: `Server.authenticate` only checks the
+  customer authenticator and the key store, so an admin secret on `/search` is a
+  `401`.
+
 ## Usage accounting (per key)
 
 - `GET /usage` returns `requests, searches, extracts, maps, crawls, research,

@@ -8,6 +8,16 @@ All notable changes to this project. The format follows
 
 ### Added
 
+- **Key management API.** `POST /keys` issues a key and returns the plaintext
+  exactly once, `GET /keys` lists records (never a secret) and
+  `DELETE /keys/{id}` revokes one. Opt-in: `ADMIN_KEY` (16+ characters) plus
+  `REDIS_URL`; without it the routes are not mounted and `/keys` answers `404`.
+  Records live in one Redis hash addressed by the SHA-256 fingerprint of the
+  token, which is also the record id. `API_KEY` stays valid as the bootstrap key,
+  and `ADMIN_KEY` is rejected on every billable route. `KEY_PREFIX`,
+  `KEY_CACHE_TTL` (worst-case revocation delay, default `30s`) and
+  `MAX_API_KEYS` are new settings; a full store answers `409`, an unreachable one
+  `503`.
 - **`Idempotency-Key` on every `POST`.** The first execution's response is stored
   for `IDEMPOTENCY_TTL` (default `24h`) and replayed for retries from the same
   caller, marked with `X-Idempotent-Replay: true`. No duplicate research job and

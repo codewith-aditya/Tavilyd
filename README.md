@@ -333,6 +333,32 @@ With `CREDIT_LIMIT` set — or `CREDIT_LIMIT_PERIOD=month` plus
 Required** with `X-Credits-Limit/Used/Remaining` headers; `429` remains the
 per-second rate-limit response.
 
+### POST /keys, GET /keys, DELETE /keys/{id}
+
+Key management is opt-in: set `ADMIN_KEY` (16+ characters) and `REDIS_URL` and the
+three routes appear. Without `ADMIN_KEY` they are not mounted at all, so `/keys`
+answers `404` instead of advertising an administrative surface.
+
+```bash
+# issue: the plaintext key is in this response and nowhere else
+curl -sS -X POST http://localhost:8080/keys \
+  -H "Authorization: Bearer $ADMIN_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"label":"acme-prod"}' | jq
+
+# list: ids, labels, created_at, last_seen, revoked. Never a secret.
+curl -sS http://localhost:8080/keys -H "Authorization: Bearer $ADMIN_KEY" | jq
+
+# revoke: immediate here, within KEY_CACHE_TTL (default 30s) on other replicas
+curl -sS -X DELETE http://localhost:8080/keys/<id> -H "Authorization: Bearer $ADMIN_KEY" | jq
+```
+
+Only a SHA-256 fingerprint of each token is stored, and that fingerprint *is* the
+record id, so a key cannot be recovered after the response is gone. `API_KEY`
+keeps working as the bootstrap key, for the obvious reason that an operator who
+migrates should not be able to lock themselves out. `ADMIN_KEY` is rejected on
+every billable route. See [DOCS.md](DOCS.md#v2-managed-keys-admin_key).
+
 ### POST /exa/search and POST /exa/contents
 
 Exa-compatible facade. Auth accepts `x-api-key` or `Authorization: Bearer`;

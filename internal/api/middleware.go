@@ -266,32 +266,55 @@ func bearerToken(r *http.Request) string {
 }
 
 // authenticate enforces the API key, accepting the legacy body api_key too.
+//
+// Two kinds of credential are valid: the bootstrap keys from API_KEY, so a
+// deployment that predates the key store behaves exactly as before, and any live
+// key issued through POST /keys. Bootstrap keys are compared first: that path is
+// a few SHA-256 hashes in memory, while a managed key costs a snapshot lookup and
+// occasionally a Redis read. Rejected credentials get the same answer either way,
+// so a caller cannot tell whether a token was "almost" right.
 func (s *Server) authenticate(r *http.Request, bodyKey string) error {
-	if !s.auth.Enabled() {
+	if !s.auth.Enabled() && s.keyStore == nil {
 		return nil
 	}
 	token := bearerToken(r)
 	if token == "" {
 		token = strings.TrimSpace(bodyKey)
 	}
-	if !s.auth.Check(token) {
+	if token == "" {
 		return ErrUnauthorized
 	}
-	return nil
+	if s.auth.Enabled() && s.auth.Check(token) {
+		return nil
+	}
+	if s.keyStore != nil && s.keyStore.Valid(r.Context(), token) {
+		return nil
+	}
+	return ErrUnauthorized
 }
 
 // APIKeyContextMiddleware puts the validated key identity into the request
 // context so usage counters never fall back to "anonymous".
-func APIKeyContextMiddleware(auth *security.Authenticator) func(http.Handler) http.Handler {
+func APIKeyContextMiddleware(auth *security.Authenticator, store *security.KeyStore) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// A key store makes authentication mandatory even when API_KEY is
+			// empty, because that is the whole point of managing keys: an
+			// anonymous caller must not slip past the handlers that check.
+			enforced := (auth != nil && auth.Enabled()) || store != nil
 			key := ""
-			if auth != nil && auth.Enabled() {
-				if token := bearerToken(r); token != "" && auth.Check(token) {
-					key = token
-				}
-			} else {
+			switch {
+			case !enforced:
 				key = "anonymous"
+			default:
+				if token := bearerToken(r); token != "" {
+					switch {
+					case auth != nil && auth.Enabled() && auth.Check(token):
+						key = token
+					case store != nil && store.Valid(r.Context(), token):
+						key = token
+					}
+				}
 			}
 			if key != "" {
 				r = r.WithContext(WithAPIKey(r.Context(), key))
@@ -302,7 +325,7 @@ func APIKeyContextMiddleware(auth *security.Authenticator) func(http.Handler) ht
 }
 
 // UsageMiddleware counts authenticated requests and endpoint usage per key.
-func UsageMiddleware(store *usage.Store, auth *security.Authenticator) func(http.Handler) http.Handler {
+func UsageMiddleware(store *usage.Store, enforced bool) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			next.ServeHTTP(w, r)
@@ -311,7 +334,7 @@ func UsageMiddleware(store *usage.Store, auth *security.Authenticator) func(http
 			}
 			key, hasKey := r.Context().Value(ctxAPIKey).(string)
 			if !hasKey || key == "" {
-				if auth != nil && auth.Enabled() {
+				if enforced {
 					return // invalid/missing key: not billable
 				}
 				key = "anonymous"

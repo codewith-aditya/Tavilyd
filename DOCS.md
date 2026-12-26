@@ -60,8 +60,67 @@ Restart the API after changing `API_KEY`. To rotate without downtime:
 3. remove the old key and restart again
 
 Keys are sent as `Authorization: Bearer <key>` or `x-api-key: <key>`. They are
-never written to logs. This release does **not** expose a key-creation endpoint;
-key management is operator-side.
+never written to logs. `API_KEY` is the *bootstrap* credential: it keeps working
+forever, so the operator cannot lock themselves out by migrating. For everything
+else there is the managed key API below.
+
+### v2: managed keys (`ADMIN_KEY`)
+
+Keys can also be issued at runtime, labelled, listed and revoked without a
+restart. The feature is opt-in: set `ADMIN_KEY` (16+ characters), restart once,
+and three administrative routes appear. Records live in the Redis named by
+`REDIS_URL`, next to the usage counters they are billed into.
+
+| Route | Purpose |
+|---|---|
+| `POST /keys` | issue a key, plaintext returned exactly once |
+| `GET /keys` | list every record; never a secret |
+| `DELETE /keys/{id}` | revoke a key, keeping its usage history |
+
+Issue a key:
+
+```bash
+curl -sS -X POST http://localhost:8080/keys \
+  -H "Authorization: Bearer $ADMIN_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"label":"acme-prod"}' | jq
+# {
+#   "id": "9f2c1a7d3b4e5f60",
+#   "key": "tvly-8d41c0f7...",
+#   "label": "acme-prod",
+#   "created_at": "2026-12-26T18:04:11Z",
+#   "note": "store this now: only its fingerprint is kept, so it cannot be shown again"
+# }
+```
+
+The plaintext is in that one response and nowhere else. The store keeps the
+SHA-256 of the token, and the record id *is* that fingerprint (16 hex
+characters), which makes the id safe to paste in a ticket. Losing the secret means
+revoking the key and issuing another — there is no recovery path, by design.
+
+```bash
+# everything, newest first
+curl -sS http://localhost:8080/keys -H "Authorization: Bearer $ADMIN_KEY" | jq
+
+# revoke: the key stops working immediately on this replica, and after
+# KEY_CACHE_TTL (default 30s) on any other replica
+curl -sS -X DELETE http://localhost:8080/keys/9f2c1a7d3b4e5f60 \
+  -H "Authorization: Bearer $ADMIN_KEY" | jq
+```
+
+| response | meaning |
+|---|---|
+| `401` | wrong or missing `ADMIN_KEY` |
+| `404` | `ADMIN_KEY` unset (routes are not mounted) or unknown key id |
+| `409` | `MAX_API_KEYS` reached; revoke something first |
+| `503` | the key store cannot reach Redis |
+
+`ADMIN_KEY` is administrative: it is rejected on `/search`, `/extract` and every
+other billable route, so a leaked customer key and a leaked admin key are not the
+same incident. Managed keys are billed and rate-limited exactly like environment
+keys, because identity is the token itself. Validation is deliberately boring:
+`label` is required and at most 64 characters, `credit_limit` is optional and
+must be `>= 0`.
 
 ### How keys work
 

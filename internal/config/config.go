@@ -29,6 +29,19 @@ type Config struct {
 
 	// Auth
 	APIKeys []string
+	// AdminKey guards the key-management endpoints (POST/GET/DELETE /keys).
+	// Empty means the endpoints are not mounted at all: key administration is
+	// opt-in, and a service with no administrative surface is easier to defend
+	// than one with a locked door on it.
+	AdminKey string
+	// KeyCacheTTL is how long a loaded key snapshot is trusted before Redis is
+	// read again. It is also the worst-case delay before a revoked key stops
+	// working on a second replica.
+	KeyCacheTTL time.Duration
+	// KeyPrefix starts every generated key so it is recognisable in a log.
+	KeyPrefix string
+	// MaxAPIKeys caps stored records, revoked ones included.
+	MaxAPIKeys int
 
 	// Content cleanup
 	CleanEnabled            bool
@@ -190,7 +203,11 @@ func LoadFrom(getenv func(string) string) (*Config, error) {
 		MaxBodyBytes:      p.bytes("HTTP_MAX_BODY_BYTES", 1<<20),
 		RequestDeadline:   p.dur("REQUEST_DEADLINE", 6*time.Second),
 
-		APIKeys: p.list("API_KEY", nil),
+		APIKeys:     p.list("API_KEY", nil),
+		AdminKey:    p.str("ADMIN_KEY", ""),
+		KeyCacheTTL: p.dur("KEY_CACHE_TTL", 30*time.Second),
+		KeyPrefix:   p.str("KEY_PREFIX", "tvly-"),
+		MaxAPIKeys:  p.int("MAX_API_KEYS", 500),
 
 		CleanEnabled:            p.boolean("CLEAN_ENABLED", true),
 		CleanMaxTokenChars:      p.int("CLEAN_MAX_TOKEN_CHARS", 2000),
@@ -456,6 +473,21 @@ func (c *Config) validate(p *parser) {
 	}
 	if c.RateLimitRPS < 0 || c.RateLimitBurst < 1 {
 		p.fail("RATE_LIMIT_RPS must be >= 0 and RATE_LIMIT_BURST >= 1")
+	}
+	if c.AdminKey != "" && len(c.AdminKey) < 16 {
+		// The admin credential can mint keys for every customer, so a short one is
+		// a configuration error, not a warning. Records are stored in REDIS_URL,
+		// which already has a default, so there is nothing else to check here.
+		p.fail("ADMIN_KEY must be at least 16 characters: it can mint keys for every customer")
+	}
+	if c.KeyCacheTTL <= 0 || c.KeyCacheTTL > 15*time.Minute {
+		p.fail("KEY_CACHE_TTL must be > 0 and <= 15m")
+	}
+	if c.MaxAPIKeys < 1 || c.MaxAPIKeys > 100000 {
+		p.fail("MAX_API_KEYS must be between 1 and 100000")
+	}
+	if c.KeyPrefix == "" {
+		p.fail("KEY_PREFIX must not be empty")
 	}
 	switch c.ProxyMode {
 	case "off", "rotating", "list":

@@ -94,7 +94,7 @@ func TestRateLimitIgnoresUnverifiedTokens(t *testing.T) {
 	auth := security.NewAuthenticator([]string{"good-key"})
 	limiter := security.NewRateLimiter(0.001, 2, time.Minute)
 	h := Chain(http.HandlerFunc(okHandler),
-		APIKeyContextMiddleware(auth),
+		APIKeyContextMiddleware(auth, nil),
 		RateLimitMiddleware(limiter, nil),
 	)
 

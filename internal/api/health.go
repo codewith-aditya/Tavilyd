@@ -172,6 +172,25 @@ func (s *Server) HandleHealth(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// The key store is optional, and it is the one dependency whose failure is
+	// silent from the outside: existing customers keep working from the snapshot
+	// while new keys cannot be issued or revoked. Reporting it here is what turns
+	// "key creation is broken" into one glance at /health.
+	if s.keyStore != nil {
+		if err := s.keyStore.Health(ctx); err != nil {
+			optional["api_keys"] = depStatus{Status: "degraded", Detail: truncateReason(err.Error())}
+			optionalDegraded = append(optionalDegraded, "api_keys")
+			if s.metrics != nil {
+				s.metrics.SetDependency("api_keys", "degraded")
+			}
+		} else {
+			optional["api_keys"] = depStatus{Status: "ok"}
+			if s.metrics != nil {
+				s.metrics.SetDependency("api_keys", "ok")
+			}
+		}
+	}
+
 	s.engineMu.Lock()
 	suspended := make(map[string]string, len(s.lastSuspended))
 	for engine, reason := range s.lastSuspended {

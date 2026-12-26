@@ -18,6 +18,16 @@ func (s *Server) Router() http.Handler {
 	mux.HandleFunc("POST /crawl", s.HandleCrawl)
 	mux.HandleFunc("POST /research", s.HandleResearchCreate)
 	mux.HandleFunc("GET /research/{request_id}", s.HandleResearchGet)
+
+	// Administrative key management. The routes are mounted only when the
+	// operator configured ADMIN_KEY, so an unconfigured deployment answers 404
+	// ("this route does not exist") instead of 401 ("you guessed a route that
+	// exists and needs a password"), which tells a scanner nothing.
+	if s.keysEnabled() {
+		mux.HandleFunc("POST /keys", s.HandleCreateKey)
+		mux.HandleFunc("GET /keys", s.HandleListKeys)
+		mux.HandleFunc("DELETE /keys/{id}", s.HandleRevokeKey)
+	}
 	mux.HandleFunc("GET /{$}", s.HandleRoot)
 	mux.HandleFunc("/", s.HandleNotFound)
 
@@ -36,8 +46,11 @@ func (s *Server) Router() http.Handler {
 			return p
 		}),
 		RecoverMiddleware(s.log),
-		APIKeyContextMiddleware(s.auth),
-		UsageMiddleware(s.usage, s.auth),
+		APIKeyContextMiddleware(s.auth, s.keyStore),
+		// Usage is only billed for a verified credential. With the key store
+		// enabled that is true even when API_KEY is empty, so the "enforced"
+		// flag has to consider both authenticators.
+		UsageMiddleware(s.usage, s.auth.Enabled() || s.keyStore != nil),
 		BodyLimitMiddleware(s.cfg.MaxBodyBytes),
 		RateLimitMiddleware(s.limiter, s.metrics),
 		// Innermost: a replayed request must not create a second job or charge a
