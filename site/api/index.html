@@ -7,7 +7,7 @@
 <meta name="description" content="Tavily-compatible /search and /extract, Exa facade, research and usage endpoints with curl examples.">
 <meta name="theme-color" content="#ececea">
 <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="../assets/site.css?v=5">
+<link rel="stylesheet" href="../assets/site.css?v=6">
 <script>if(document.visibilityState!=='hidden')document.documentElement.classList.add('js')</script>
 </head>
 <body>
@@ -25,39 +25,39 @@
 <div class="toc"><a href="#search">/search</a><a href="#extract">/extract</a><a href="#exa">/exa/*</a><a href="#research">/research</a><a href="#usage">/usage</a></div>
 </div></section>
 <section style="padding-top:0"><div class="container">
-<div class="note" style="margin-bottom:28px"><b>Auth:</b> send the key in the header, never in a URL. The legacy body <span class="mono">api_key</span> is accepted; health endpoints need no key. Rate limit is per key (default 600 RPM, burst 20); quota exhaustion returns 432.</div>
+<div class="note" style="margin-bottom:28px"><b>Auth:</b> send the key in the header, never in a URL. The legacy body <span class="mono">api_key</span> is accepted; health endpoints need no key. Rate limit is per key (default 600 RPM, burst 20); quota exhaustion returns 402.</div>
 <div class="grid2">
 <div class="bezel" id="search" data-reveal><div class="in endpoint"><div class="endpoint-head"><span class="method">POST</span><span class="path">/search</span></div><p>Web search + extracted, chunked and reranked content.</p><div class="code-wrap"><button class="btn btn-ghost h28 copy" type="button" data-copy>Copy</button><pre class="code-block"><code>curl -sS -X POST "$BASE_URL/search" \
-  -H "Authorization: Bearer <API_KEY>" \
+  -H "Authorization: Bearer &lt;API_KEY&gt;" \
   -H "Content-Type: application/json" \
   -d '{"query":"kubernetes readiness probe",
        "search_depth":"basic",
        "max_results":5}' </code></pre></div></div></div>
 <div class="bezel" id="extract" data-reveal style="--d:.06s"><div class="in endpoint"><div class="endpoint-head"><span class="method">POST</span><span class="path">/extract</span></div><p>Cleaned markdown or text for up to 20 URLs.</p><div class="code-wrap"><button class="btn btn-ghost h28 copy" type="button" data-copy>Copy</button><pre class="code-block"><code>curl -sS -X POST "$BASE_URL/extract" \
-  -H "Authorization: Bearer <API_KEY>" \
+  -H "Authorization: Bearer &lt;API_KEY&gt;" \
   -H "Content-Type: application/json" \
   -d '{"urls":["https://example.com"],
        "format":"markdown"}' </code></pre></div></div></div>
 <div class="bezel" id="exa" data-reveal style="--d:.12s"><div class="in endpoint"><div class="endpoint-head"><span class="method">POST</span><span class="path">/exa/search</span></div><p>Exa request/response shape; highlights, text, <span class="mono">costDollars: 0</span>.</p><div class="code-wrap"><button class="btn btn-ghost h28 copy" type="button" data-copy>Copy</button><pre class="code-block"><code>curl -sS -X POST "$BASE_URL/exa/search" \
-  -H "x-api-key: <API_KEY>" \
+  -H "x-api-key: &lt;API_KEY&gt;" \
   -H "Content-Type: application/json" \
   -d '{"query":"kubernetes readiness probe",
        "type":"auto","numResults":3,
        "contents":{"highlights":true}}' </code></pre></div></div></div>
 <div class="bezel" data-reveal style="--d:.18s"><div class="in endpoint"><div class="endpoint-head"><span class="method">POST</span><span class="path">/exa/contents</span></div><p>Exa contents for known URLs; failures appear under <span class="mono">statuses</span>.</p><div class="code-wrap"><button class="btn btn-ghost h28 copy" type="button" data-copy>Copy</button><pre class="code-block"><code>curl -sS -X POST "$BASE_URL/exa/contents" \
-  -H "x-api-key: <API_KEY>" \
+  -H "x-api-key: &lt;API_KEY&gt;" \
   -H "Content-Type: application/json" \
   -d '{"ids":["https://en.wikipedia.org/wiki/Kubernetes"],
        "text":true,"highlights":true}' </code></pre></div></div></div>
 <div class="bezel" id="research" data-reveal><div class="in endpoint"><div class="endpoint-head"><span class="method">POST</span><span class="path">/research</span></div><p>Qwen deep-research job; poll <span class="mono">GET /research/<built-in function id></span> for 202/200.</p><div class="code-wrap"><button class="btn btn-ghost h28 copy" type="button" data-copy>Copy</button><pre class="code-block"><code>curl -sS -X POST "$BASE_URL/research" \
-  -H "Authorization: Bearer <API_KEY>" \
+  -H "Authorization: Bearer &lt;API_KEY&gt;" \
   -H "Content-Type: application/json" \
   -d '{"input":"What is a readiness probe?",
        "model":"mini"}' </code></pre></div></div></div>
 <div class="bezel" id="usage" data-reveal style="--d:.06s"><div class="in endpoint"><div class="endpoint-head"><span class="method">GET</span><span class="path">/usage</span></div><p>Requests, searches, extracts, credits, token estimates and rate-limit metadata.</p><div class="code-wrap"><button class="btn btn-ghost h28 copy" type="button" data-copy>Copy</button><pre class="code-block"><code>curl -sS "$BASE_URL/usage" \
-  -H "Authorization: Bearer <API_KEY>" </code></pre></div></div></div>
+  -H "Authorization: Bearer &lt;API_KEY&gt;" </code></pre></div></div></div>
 </div>
-<div class="bezel" style="margin-top:16px"><div class="in"><table class="table"><thead><tr><th>Status</th><th>When</th></tr></thead><tbody><tr><td><span class="badge">401</span></td><td>missing, invalid, revoked or expired key</td></tr><tr><td><span class="badge">429</span></td><td>per-key rate limit; check <span class="mono">Retry-After</span></td></tr><tr><td><span class="badge">432</span></td><td>credit quota exhausted (<span class="mono">X-Credits-*</span> headers)</td></tr><tr><td><span class="badge">502 / 504</span></td><td>discovery failed / request deadline</td></tr></tbody></table></div></div>
+<div class="bezel" style="margin-top:16px"><div class="in"><table class="table"><thead><tr><th>Status</th><th>When</th></tr></thead><tbody><tr><td><span class="badge">401</span></td><td>missing, invalid, revoked or expired key</td></tr><tr><td><span class="badge">429</span></td><td>per-key rate limit; check <span class="mono">Retry-After</span></td></tr><tr><td><span class="badge">402</span></td><td>credit quota exhausted (<span class="mono">X-Credits-*</span> headers)</td></tr><tr><td><span class="badge">502 / 504</span></td><td>discovery failed / request deadline</td></tr></tbody></table></div></div>
 </div></section></main>
 <footer><div class="container">
   <div class="foot-grid">
@@ -72,6 +72,6 @@
   </div>
   <div class="foot-bottom"><span>© 2026 Tavilyd</span><span><a href="https://github.com/codewith-aditya/tavilyd" rel="noopener">Source</a> · <a href="../docs/">Docs</a></span></div>
 </div></footer>
-<script src="../assets/site.js?v=5"></script>
+<script src="../assets/site.js?v=6"></script>
 </body>
 </html>

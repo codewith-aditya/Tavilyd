@@ -7,7 +7,7 @@
 <meta name="description" content="Set up the Tavilyd MCP server in Claude Code, Hermes or any MCP client. Five tools, stdio and private HTTP.">
 <meta name="theme-color" content="#ececea">
 <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="../assets/site.css?v=5">
+<link rel="stylesheet" href="../assets/site.css?v=6">
 <script>if(document.visibilityState!=='hidden')document.documentElement.classList.add('js')</script>
 </head>
 <body>
@@ -29,11 +29,11 @@
 <section style="padding-top:0"><div class="container"><div class="grid2"><div><div class="eyebrow" style="margin-bottom:18px">Setup</div><div class="step"><div class="step-num">01</div><div><h3>Build the adapter</h3><p>One static Go binary; it reads two env vars and speaks JSON-RPC on stdio.</p><div class="code-wrap"><button class="btn btn-ghost h28 copy" type="button" data-copy>Copy</button><pre class="code-block"><code>go build -o bin/mcp ./cmd/mcp
 
 MCP_API_URL=http://localhost:8080 \
-MCP_API_KEY=<API_KEY> ./bin/mcp</code></pre><p style="margin-top:10px;font-size:13px;color:var(--ink-2)">Or run the published image: <span class="mono">docker run -p 8090:8090 -e MCP_API_URL=http://host.docker.internal:8080 -e MCP_API_KEY=&lt;API_KEY&gt; ghcr.io/codewith-aditya/tavilyd-mcp:1.0.1</span> (HTTP mode on :8090, or pass arguments for stdio).</p></div></div></div><div class="step"><div class="step-num">02</div><div><h3>Add to Claude Code</h3><p>Use <span class="mono">add-json</span> on Windows to avoid PowerShell quote mangling, or a wrapper <span class="mono">.cmd</span>.</p><div class="code-wrap"><button class="btn btn-ghost h28 copy" type="button" data-copy>Copy</button><pre class="code-block"><code>claude mcp add-json -s user tavilyd ^
+MCP_API_KEY=&lt;API_KEY&gt; ./bin/mcp</code></pre></div><p style="margin-top:10px;font-size:13px;color:#4b5563">Or run the published image: <span class="mono">docker run -p 8090:8090 -e MCP_API_URL=http://host.docker.internal:8080 -e MCP_API_KEY=&lt;API_KEY&gt; ghcr.io/codewith-aditya/tavilyd-mcp:1.0.1</span> (HTTP mode on :8090, or pass arguments for stdio).</p></div></div><div class="step"><div class="step-num">02</div><div><h3>Add to Claude Code</h3><p>Use <span class="mono">add-json</span> on Windows to avoid PowerShell quote mangling, or a wrapper <span class="mono">.cmd</span>.</p><div class="code-wrap"><button class="btn btn-ghost h28 copy" type="button" data-copy>Copy</button><pre class="code-block"><code>claude mcp add-json -s user tavilyd ^
   "{\"type\":\"stdio\",
     \"command\":\"C:\\tavilyd\\tavilyd-mcp_1.0.1_windows_amd64.exe\",
     \"env\":{\"MCP_API_URL\":\"http://localhost:8080\",
-             \"MCP_API_KEY\":\"<API_KEY>\"}}"</code></pre></div></div></div><div class="step"><div class="step-num">03</div><div><h3>Ask for a search</h3><p>Claude discovers the tool from <span class="mono">tools/list</span>; no prompt plumbing.</p><div class="code-wrap"><button class="btn btn-ghost h28 copy" type="button" data-copy>Copy</button><pre class="code-block"><code>Use tavily-search to search
+             \"MCP_API_KEY\":\"&lt;API_KEY&gt;\"}}"</code></pre></div></div></div><div class="step"><div class="step-num">03</div><div><h3>Ask for a search</h3><p>Claude discovers the tool from <span class="mono">tools/list</span>; no prompt plumbing.</p><div class="code-wrap"><button class="btn btn-ghost h28 copy" type="button" data-copy>Copy</button><pre class="code-block"><code>Use tavily-search to search
 "kubernetes readiness probe"
 and show the top 3 titles.</code></pre></div></div></div></div>
 <div><div class="eyebrow" style="margin-bottom:18px">Hermes / generic stdio</div><div class="code-wrap"><button class="btn btn-ghost h28 copy" type="button" data-copy>Copy</button><pre class="code-block"><code>{
@@ -42,11 +42,11 @@ and show the top 3 titles.</code></pre></div></div></div></div>
       "command": "/path/to/bin/mcp",
       "env": {
         "MCP_API_URL": "http://localhost:8080",
-        "MCP_API_KEY": "<API_KEY>"
+        "MCP_API_KEY": "&lt;API_KEY&gt;"
       }
     }
   }
-}</code></pre></div><div class="note" style="margin-top:16px"><b>Security:</b> HTTP mode (<span class="mono">mcp -http 127.0.0.1:8090</span>) has no auth of its own. Keep it on loopback/Tailscale or put an authenticated proxy in front. The MCP process spends the configured API key.</div><div class="note" style="margin-top:12px"><b>Limits:</b> 300 s MCP HTTP timeout; no MCP streaming yet; API errors 401/429/432 surface as tool errors. Check <a href="../status/" style="color:#0b7a3f">live status</a> if tools connect but results are empty.</div></div></div></div></section></main>
+}</code></pre></div><div class="note" style="margin-top:16px"><b>Security:</b> HTTP mode (<span class="mono">mcp -http 127.0.0.1:8090</span>) has no auth of its own. Keep it on loopback/Tailscale or put an authenticated proxy in front. The MCP process spends the configured API key.</div><div class="note" style="margin-top:12px"><b>Limits:</b> 300 s MCP HTTP timeout; no MCP streaming yet; API errors 401/429/402 surface as tool errors. Check <a href="../status/" style="color:#0b7a3f">live status</a> if tools connect but results are empty.</div></div></div></div></section></main>
 <footer><div class="container">
   <div class="foot-grid">
     <div class="foot foot-brand">
@@ -60,6 +60,6 @@ and show the top 3 titles.</code></pre></div></div></div></div>
   </div>
   <div class="foot-bottom"><span>© 2026 Tavilyd</span><span><a href="https://github.com/codewith-aditya/tavilyd" rel="noopener">Source</a> · <a href="../docs/">Docs</a></span></div>
 </div></footer>
-<script src="../assets/site.js?v=5"></script>
+<script src="../assets/site.js?v=6"></script>
 </body>
 </html>
