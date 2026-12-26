@@ -21,6 +21,12 @@ All notable changes to this project. The format follows
 
 ### Added
 
+- **Invoice export: `GET /usage?format=csv`.** The same counters as a downloadable
+  CSV, one row per calendar month, plus `?from=YYYY-MM&to=YYYY-MM` for a range with
+  a `total` row (capped at 24 months). Identity is the key fingerprint, never the
+  token, because an export is emailed and archived. `credits_remaining` is filled
+  only on the row whose window is the enforced quota window. The JSON view is
+  unchanged, and `?period=` together with `from`/`to` is a `400`.
 - **Key management API.** `POST /keys` issues a key and returns the plaintext
   exactly once, `GET /keys` lists records (never a secret) and
   `DELETE /keys/{id}` revokes one. Opt-in: `ADMIN_KEY` (16+ characters) plus

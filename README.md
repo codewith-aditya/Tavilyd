@@ -328,6 +328,27 @@ in the same Redis pipeline, so a new month starts at zero without a reset job.
 says which window `credit_limit`/`credits_remaining` describe. An unknown
 selector is a **400**, never a silent fallback to another bucket.
 
+For an invoice, ask for CSV. It accepts `from`/`to` (both `YYYY-MM`, inclusive) on
+top of `period`, and returns one line per month plus a `total` line:
+
+```bash
+curl -sS "http://localhost:8080/usage?format=csv&from=2026-01&to=2026-06" \
+  -H "Authorization: Bearer $KEY" -o usage-2026-h1.csv
+```
+
+```csv
+period,period_start,period_end,key_id,requests,searches,extracts,maps,crawls,research,credits,tokens_in,tokens_out,last_used,quota_period,credit_limit,credits_remaining
+2026-01,2026-01-01T00:00:00Z,2026-02-01T00:00:00Z,c5cc5abf22ad212e,120,80,10,0,0,0,95,1200,38000,2026-01-31T22:14:03Z,month,500,
+2026-02,2026-02-01T00:00:00Z,2026-03-01T00:00:00Z,c5cc5abf22ad212e,143,97,12,0,0,0,112,1500,41000,2026-02-28T19:02:44Z,month,500,
+total,,,c5cc5abf22ad212e,263,177,22,0,0,0,207,2700,79000,2026-02-28T19:02:44Z,,,
+```
+
+`key_id` is the key fingerprint (the same id `GET /keys` shows), never the token:
+an invoice travels through email and shared drives. `credits_remaining` appears
+only on the line whose window is the one the quota is enforced over, because a
+"remaining" number for any other window would be fiction. A range is capped at 24
+months; `?period=...` and `?from=&to=` together are a **400**.
+
 With `CREDIT_LIMIT` set — or `CREDIT_LIMIT_PERIOD=month` plus
 `CREDIT_LIMIT_MONTHLY` — a request that would cross the cap returns **402 Payment
 Required** with `X-Credits-Limit/Used/Remaining` headers; `429` remains the

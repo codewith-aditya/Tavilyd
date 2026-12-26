@@ -396,6 +396,37 @@ accounting, not tokenizer-exact. `rate_limit` reports the per-key token bucket
 (`rps`, `burst`, `rpm`). `include_usage: true` still adds the Tavily-style
 `usage` object to the response; accounting happens either way.
 
+### Invoice export (`format=csv`)
+
+`GET /usage?format=csv` returns the same counters as a CSV file instead of JSON,
+with `Content-Disposition: attachment` so a browser downloads it. Selectors:
+
+| Query | Rows |
+|---|---|
+| `?format=csv` or `?period=all&format=csv` | one `all-time` row |
+| `?period=2026-11&format=csv` | that month |
+| `?format=csv&from=2026-01&to=2026-06` | one row per month, oldest first, plus a `total` row |
+
+The columns are fixed: `period, period_start, period_end, key_id, requests,
+searches, extracts, maps, crawls, research, credits, tokens_in, tokens_out,
+last_used, quota_period, credit_limit, credits_remaining`. They are append-only.
+
+Rules that matter when you bill from this file:
+
+- `key_id` is the key **fingerprint** (16 hex characters, the same id `GET /keys`
+  lists). The token itself never appears in an export.
+- `period_start`/`period_end` are empty on the lifetime row and on `total`:
+  neither is a calendar window.
+- `credits_remaining` is filled only when the row's window is the enforced quota
+  window (`quota_period` says which). A count for any other window would be
+  meaningless, and an empty cell is better than a wrong number.
+- `credit_limit` is `0` when no quota is configured and empty on the `total` row.
+- A range is limited to 24 months (`400` beyond it), `from` and `to` must both be
+  `YYYY-MM`, `to` may not be in the future, and using `period` together with
+  `from`/`to` is a `400`.
+- The JSON shape is unchanged, so existing clients keep working; `format=json` is
+  accepted explicitly for symmetry.
+
 `CREDIT_LIMIT` (default 0 = unlimited) is an all-time per-key cap. A request
 that would cross it is rejected **before** search/extract work with `402 Payment
 Required` and `X-Credits-Limit`, `X-Credits-Used`, `X-Credits-Remaining`

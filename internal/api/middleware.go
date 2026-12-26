@@ -325,7 +325,7 @@ func APIKeyContextMiddleware(auth *security.Authenticator, store *security.KeySt
 }
 
 // UsageMiddleware counts authenticated requests and endpoint usage per key.
-func UsageMiddleware(store *usage.Store, enforced bool) func(http.Handler) http.Handler {
+func UsageMiddleware(store UsageStore, enforced bool) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			next.ServeHTTP(w, r)

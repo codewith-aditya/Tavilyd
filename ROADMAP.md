@@ -16,7 +16,7 @@ file and restarting. That is the first thing to fix because everything else
 | | item | why |
 |---|---|---|
 | [x] | `POST /keys`, `GET /keys`, `DELETE /keys/{id}` — hashed at rest in Redis, `API_KEY` stays as the bootstrap key | a new customer without a restart |
-| [ ] | `GET /usage?period=YYYY-MM&format=csv` | the monthly buckets already exist; an invoice needs an export |
+| [x] | `GET /usage?format=csv` (+ `from`/`to` range with a total row) | the monthly buckets already exist; an invoice needs an export |
 | [ ] | per-key concurrency cap for `/crawl` and `/map` | one caller must not consume the whole fetch pool |
 
 ## Phase 2 — blast radius

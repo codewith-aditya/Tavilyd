@@ -41,6 +41,18 @@ type ResearchManager interface {
 	Cancel(id string)
 }
 
+// UsageStore is the slice of usage.Store the HTTP layer needs.
+//
+// It is an interface for one reason: the store talks to Redis, and the export
+// logic (period labels, ranges, totals) is worth testing without a database. The
+// production type satisfies it unchanged, and its methods are already nil-safe, so
+// a nil store still behaves like the disabled path it was before.
+type UsageStore interface {
+	Record(ctx context.Context, apiKey string, d usage.Delta) error
+	SnapshotPeriod(ctx context.Context, apiKey, label string) (usage.Snapshot, error)
+	SaveFeedback(ctx context.Context, id string, payload []byte, ttl time.Duration) error
+}
+
 // Server holds the handler dependencies.
 type Server struct {
 	cfg             *config.Config
@@ -59,7 +71,7 @@ type Server struct {
 	proxy           *proxy.Engine
 	research        ResearchManager
 	llm             *llm.Client
-	usage           *usage.Store
+	usage           UsageStore
 	mu              sync.Mutex
 	engineMu        sync.Mutex
 	lastEnginesUsed []string
@@ -88,7 +100,7 @@ type Deps struct {
 	Proxy         *proxy.Engine
 	Research      ResearchManager
 	LLM           *llm.Client
-	Usage         *usage.Store
+	Usage         UsageStore
 }
 
 // NewServer builds the HTTP layer.

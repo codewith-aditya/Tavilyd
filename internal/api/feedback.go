@@ -71,12 +71,28 @@ func (s *Server) HandleFeedback(w http.ResponseWriter, r *http.Request) {
 //
 // Monthly buckets are written alongside the lifetime counter, so a month rolls
 // over by construction and needs no reset job.
+//
+// `?format=csv` returns the same numbers as an invoice line instead of a JSON
+// object, and additionally accepts `from`/`to` (both YYYY-MM, inclusive) to export
+// a range with a total row. The JSON shape is untouched: the export lives in
+// usage_csv.go so a client that parses today's response keeps parsing it.
 func (s *Server) HandleUsage(w http.ResponseWriter, r *http.Request) {
 	if err := s.authenticate(r, ""); err != nil {
 		writeError(w, r, err)
 		return
 	}
 	now := time.Now().UTC()
+
+	format, ferr := usageFormat(r.URL.Query().Get("format"))
+	if ferr != nil {
+		writeError(w, r, Errorf(http.StatusBadRequest, "%s", ferr.Error()))
+		return
+	}
+	if format == usageFormatCSV {
+		s.serveUsageCSV(w, r, now)
+		return
+	}
+
 	label, err := usage.PeriodLabel(r.URL.Query().Get("period"), now)
 	if err != nil {
 		writeError(w, r, Errorf(http.StatusBadRequest, "%s", err.Error()))
