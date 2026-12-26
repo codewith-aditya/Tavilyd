@@ -1,13 +1,13 @@
 # tavilyd — full working bundle
 
-This bundle contains the complete v1 API source, the static website served at
-astragpt.dev, docs, benchmarks, tests, Docker assets and the MCP adapter.
+This bundle contains the complete v1 API source, the static site (published to
+GitHub Pages), docs, benchmarks, tests, Docker assets and the MCP adapter.
 
 ## Contents
 
 | path | what |
 |---|---|
-| `cmd/` | API server + MCP server + admin/relay tools |
+| `cmd/` | `server` (API), `mcp` (stdio + HTTP MCP adapter), `proxyrelay` (egress relay) |
 | `internal/` | search, extract, rerank, cache, security, llm, research, proxy, usage |
 | `reranker-gpu/` | PyTorch bge-reranker-v2-m3 sidecar (TEI-compatible `/rerank`) |
 | `searxng/` | SearXNG settings + proxy entrypoint |
@@ -35,11 +35,16 @@ curl -sS http://localhost:8080/health | python3 -m json.tool
 
 ## Website
 
-The frontend is static, no build step:
+The frontend is static, no build step. It is published to GitHub Pages by
+`.github/workflows/site.yml` on every push that touches `site/`:
+
+<https://codewith-aditya.github.io/tavilyd/>
+
+To self-host a copy instead, sync the directory into a webroot:
 
 ```bash
-rsync -az --delete site/ /var/www/astragpt-search/
-chown -R www-data:www-data /var/www/astragpt-search
+rsync -az --delete site/ /var/www/tavilyd/
+chown -R www-data:www-data /var/www/tavilyd
 ```
 
 Use `site/nginx.snippet.conf` inside the HTTPS server block. Static pages are

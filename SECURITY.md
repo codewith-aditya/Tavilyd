@@ -51,8 +51,9 @@ These are targets, not a commercial SLA. This is an independent project.
 
 ## Out of scope
 
-- Findings against third-party services (SearXNG, Tavily, Exa, Redis, Postgres,
-  NVIDIA, base images) without a demonstrated impact on this project
+- Findings against third-party services (SearXNG, Tavily, Exa, Redis, the
+  reranker runtime, NVIDIA, base images) without a demonstrated impact on this
+  project
 - Automated scanner output without a reproducible exploit
 - Volumetric DDoS, physical access, social engineering, phishing
 - Missing best-practice headers with no demonstrated impact
@@ -79,22 +80,42 @@ policy, and we will credit reporters who want attribution.
 - The API runs as nonroot on distroless, read-only root filesystem, all
   capabilities dropped, `no-new-privileges`.
 - Proxy credentials are redacted from logs; page bodies and query text are not
-  stored in the ledger by default.
-- Redis is not the durable system of record when `STORE=postgres`; Postgres
-  backups are encrypted/handled by the operator.
+  written to any store by default (the caches keep extracted text, keyed by URL).
+- Redis holds the search cache, the usage counters and - when managed keys are
+  enabled - the key records. It is a cache by design, so its persistence
+  (`appendonly`/RDB, or a managed instance with backups) is what decides whether a
+  restart loses issued keys. There is no second system of record yet; that is the
+  roadmap item that moves identity to Postgres.
+- Key material never reaches Redis in a usable form: a managed key is stored as the
+  first 16 hex characters of its SHA-256, which is also its id in `GET /keys`. A
+  dump of the instance therefore cannot be replayed as a credential, and a key that
+  is lost can only be revoked and reissued.
+- `ADMIN_KEY` is a separate credential from every customer key: it is accepted only
+  on `/keys` and rejected on every billable route, so a leaked `ADMIN_KEY` does not
+  by itself allow searches under a customer's identity (and a leaked customer key
+  cannot mint keys).
 
 ## Hardening checklist for operators
 
-1. Set `API_KEY`/`ADMIN_KEY`/`STORE_PEPPER` from a secret manager; never commit
-   `.env`.
-2. Publish only the API port; keep SearXNG, Redis, Chromium, Postgres and
-   metrics internal or on Tailscale.
-3. Run behind TLS (Caddy/Traefik/Cloudflare) and restrict `/admin/*` and
-   `/metrics`.
-4. Keep images pinned and rebuild on security releases; run `govulncheck` and
-   image scanning in CI.
-5. Back up Postgres and test restores; bound Redis memory.
-6. Rotate keys after any suspected exposure; revoke via the admin API/CLI.
+1. Set `API_KEY` and, if you use managed keys, `ADMIN_KEY` (16+ characters, and not
+   one of your customer keys) from a secret manager; never commit `.env`. `ADMIN_KEY`
+   unset is the safe default: the `/keys` routes are then not mounted at all.
+2. Publish only the API port; keep SearXNG, Redis, Chromium, the reranker and the
+   metrics/pprof listeners internal or on Tailscale.
+3. Run behind TLS (Caddy/Traefik/Cloudflare) and restrict `/keys` and `/metrics` to
+   your operator network; `/keys` answers only to `ADMIN_KEY`, but it needs no
+   exposure to the internet.
+4. Keep images pinned and rebuild on security releases; run `govulncheck` and image
+   scanning in CI.
+5. Back up Redis (or enable AOF/RDB) if you rely on managed keys, and bound its
+   memory: without persistence a restart loses every issued key, and the only
+   recovery is reissuing them.
+6. Rotate keys after any suspected exposure: `DELETE /keys/{id}` revokes immediately
+   on the replica that served it and within `KEY_CACHE_TTL` (default 30s) elsewhere,
+   then `POST /keys` issues a replacement. Environment keys are rotated by editing
+   `API_KEY` and restarting.
+7. Keep `KEY_CRAWL_CONCURRENCY` and `RATE_LIMIT_*` sized for your host: they are the
+   only thing between one credential and the whole fetch pool.
 
 ## License
 

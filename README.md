@@ -99,7 +99,7 @@ support, so its body shows the lifetime shape only.
 | [Contributing](CONTRIBUTING.md) | dev setup, tests, PR checklist, adding config/engines |
 | [Roadmap](ROADMAP.md) | the path from "runs in production" to "operable by a team", phase by phase |
 | [Security](SECURITY.md) | private vulnerability reporting, scope, operator hardening |
-| [Website source](site/README.md) | static landing/docs/status/MCP pages served at astragpt.dev |
+| [Website source](site/README.md) | static landing/docs/status/MCP pages, published to GitHub Pages at <https://codewith-aditya.github.io/tavilyd/> |
 | [MCP server](docs/mcp.md) | stdio + HTTP tools, client setup, security and troubleshooting |
 | [MCP architecture](docs/mcp-architecture.md) | adapter topology, JSON-RPC lifecycle, tool map, failure modes |
 | [Search architecture](docs/search-architecture.md) | discovery, extraction, reranking, floors and budgets |

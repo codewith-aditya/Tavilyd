@@ -149,6 +149,8 @@ cancels the job, so a dead peer cannot pin a worker.
 | `POST /crawl` | bounded BFS from a root URL, depth/page caps |
 | `POST /research` | queued job, Qwen plan/search/read/reflect/write, Redis store, SSE |
 | `GET /research/{id}` | 202 while pending, 200 when done/failed |
+| `POST /keys`, `GET /keys`, `DELETE /keys/{id}` | managed keys in a Redis hash; mounted only when `ADMIN_KEY` is set, guarded by it, plaintext returned once |
+| `GET /usage` | per-key counters; `?period=` selects a window, `?format=csv` (+ `from`/`to`) exports an invoice |
 | `GET /health` `/livez` `/readyz` | core/optional dependency model |
 | `GET /metrics` | internal Prometheus listener only |
 
@@ -187,9 +189,53 @@ is kept on; Tavily endpoints retain the 6 s hard budget. Failures in
 | chunk caps | 24/page, 200/request |
 | candidate pool | 2 × max_results, initial max_results + 2 |
 | proxy retry budget | 1 per page |
+| crawl/map concurrency per caller | 2 (`KEY_CRAWL_CONCURRENCY`, 0 disables) |
+| key snapshot trust window | 30 s (`KEY_CACHE_TTL`) |
 
 Every outbound call takes a context. Goroutine lifetimes are bounded by the
 request context or an explicit stage context; `goleak` covers key packages.
+
+Two budgets are worth distinguishing, because they fail differently:
+
+- **Per second** — the token bucket. Exceeding it is a client pacing problem, and
+  the answer is `429` + `Retry-After`.
+- **At a time** — `security.Concurrency`, applied only to `/crawl` and `/map`,
+  which are the two endpoints that fan out into hundreds of fetches. The token
+  bucket would happily let a caller start two crawls every second for ever; at
+  twelve pages each that is the whole fetch pool, and the cost lands on everyone
+  else's latency. `TryAcquire` is non-blocking: over the cap is a `429` with
+  `X-Concurrency-Limit` / `X-Concurrency-In-Use`, not a queue. A queue would only
+  move the unbounded resource from workers into memory, and the caller could not
+  tell a slow start from a stuck one.
+
+Both counters are per process. Two replicas allow twice the configured limit, which
+is stated in the docs and is the same work item as the distributed rate limiter.
+
+## Shutdown and request lifetime
+
+Two lifetimes share the process, and they are deliberately built from different
+parents:
+
+| context | parent | cancelled by |
+|---|---|---|
+| `rootCtx` | signal context | `SIGTERM` / `SIGINT` — background components (cache, extractor, research, tracing) must stop |
+| `requestCtx` | `context.WithoutCancel(rootCtx)` | only after the drain window, or a second signal |
+
+Requests used to inherit `rootCtx`, which made `http.Server.Shutdown` pointless: the
+signal killed every handler's context before the drain could wait for it, so a
+restart truncated searches, crawls and SSE streams that the shutdown path claimed to
+be finishing. The sequence is now:
+
+1. `SIGTERM` → stop accepting, log the drain with its timeout.
+2. `http.Server.Shutdown` waits up to `HTTP_SHUTDOWN_TIMEOUT` for handlers.
+3. `stopRequests()` cancels `requestCtx`, which ends a stream that outlived the
+   window; the process exits instead of hanging on a client that is not reading.
+4. Internal listeners (`/metrics`, pprof) stop.
+
+A second `SIGTERM`/`SIGINT` skips the wait: it cancels `requestCtx` and closes the
+listener. `NotifyContext` is stopped after the first signal precisely so the second
+one is visible. `cmd/server/main_test.go` asserts both wirings, including a control
+case that fails if the two contexts are ever re-merged.
 
 ## Caching
 
@@ -223,8 +269,18 @@ duplicates are collapsed in-process with `singleflight` before the handler runs.
 - **SSRF**: resolve once, reject private/loopback/link-local/CGNAT/metadata
   ranges, pin the validated IP through a `net.Dialer.Control` hook, re-validate
   every redirect, cap redirects. Optional allowlist for private targets.
-- **Auth**: constant-time key comparison; auth disabled only when `API_KEY` is
-  unset (a startup warning is logged).
+- **Auth**: constant-time, hash-first comparison against every configured key; auth
+  is disabled only when `API_KEY` is unset and no key store is configured (a startup
+  warning is logged). Two kinds of credential are accepted: the bootstrap keys from
+  `API_KEY`, and managed keys issued through `POST /keys`.
+- **Managed keys**: records live in one Redis hash (`apikeys:v1`) addressed by the
+  first 16 hex characters of the token's SHA-256. The secret is never stored, so a
+  Redis dump cannot be replayed and a lost key can only be replaced. `ADMIN_KEY`
+  guards the management routes, is rejected on every billable route, and the routes
+  are not mounted at all when it is unset (`404`, not a locked door). Administrative
+  reads reload from Redis before acting, so a key created on one replica can be
+  revoked on another immediately; authentication reads the cached snapshot instead,
+  so a Redis blip does not log every customer out.
 - **Rate limiting**: token bucket named after the **verified** credential, taken
   from the request context that `APIKeyContextMiddleware` populates. An
   unverified `Authorization` header falls back to one bucket per peer address, so
@@ -269,6 +325,11 @@ duplicates are collapsed in-process with `singleflight` before the handler runs.
 | Lexical pre-filter before TEI | cross-encoder cost is linear in tokens; 1/3 chunks per page keeps p50 within budget |
 | Floor + lazy backfill | never pad with junk; return fewer results if needed |
 | `include_answer` 1.5 s cap | answers are a bonus, not a blocker for search |
+| Two key kinds, `API_KEY` never retired | an operator migrating to managed keys must not be able to lock themselves out of their own API |
+| Administration reads Redis, authentication caches | a revoke that reports success against a stale snapshot is worse than a `503`; a `401` storm during a cache blip is worse than a few seconds of stale auth |
+| `last_seen` in its own hash field | writing it inside the record made a background timestamp the thing that could undo a revocation |
+| Refuse over-cap crawls instead of queueing | a queue hides the bound; the caller needs to know whether to wait or to stop |
+| Admin responses excluded from idempotent replay | replaying a `201` would keep a plaintext key in Redis for the whole TTL and skip the handler's authorization |
 
 ## Known limitations
 
@@ -287,3 +348,13 @@ duplicates are collapsed in-process with `singleflight` before the handler runs.
 - The Exa facade is not Exa's neural index: no `summary` synthesis, no
   pagination, and `numResults` is capped at 20. It gets an 8 s deadline so
   image extraction can finish.
+- The rate limiter and the per-caller crawl/map cap both count in memory: `N`
+  replicas allow `N` times the configured limit until they move into Redis.
+- Managed keys live in Redis, which is a cache. Losing that instance loses the key
+  records (a Redis restart with persistence loses nothing); Postgres as the system
+  of record for identity is the roadmap item that fixes it.
+- The extractor builds its fetch pool per call, so `KEY_CRAWL_CONCURRENCY` bounds
+  how many crawls one caller may *run*, not how many sockets a single crawl opens.
+  A global fetch ceiling is the next step if one crawl ever needs bounding.
+- The CSV export covers at most 24 months per request, and a range is CSV-only:
+  the JSON body is a single object that existing clients parse.
