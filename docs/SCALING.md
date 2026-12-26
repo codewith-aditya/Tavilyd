@@ -7,7 +7,7 @@ becomes shared, what stays per replica, and how to run and verify it.
 
 | thing | key | why it had to move |
 |---|---|---|
-| API keys | `apikeys:v1` (+ `apikeys:v1:seen`) | a key issued on A must work on B |
+| API keys | `apikeys:v1` (+ `apikeys:v1:seen`), or the `api_keys` table when `KEY_STORE=postgres` | a key issued on A must work on B, and identity must survive a cache wipe |
 | rate limit bucket | `rl:v1:<hash>` | per-process buckets multiply the limit by the replica count |
 | usage counters | `usage:v2*` | an invoice must not depend on which replica answered |
 | search cache | `cache:*` | a cache hit on B for a query A already paid for |

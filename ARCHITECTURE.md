@@ -359,9 +359,10 @@ duplicates are collapsed in-process with `singleflight` before the handler runs.
   subscriber and its worker in one process; the cost is that a job waits for its own
   replica unless that replica dies, at which point a sibling adopts it after roughly
   half a minute. A shared stream would start jobs faster and break streaming.
-- Managed keys live in Redis, which is a cache. Losing that instance loses the key
-  records (a Redis restart with persistence loses nothing); Postgres as the system
-  of record for identity is the roadmap item that fixes it.
+- Managed keys live in Redis by default, which is a cache: losing that instance
+  loses the records. `KEY_STORE=postgres` moves them to an `api_keys` table, which is
+  the system of record for identity; the audit half of that roadmap item is still
+  outstanding.
 - The extractor builds its fetch pool per call, so `KEY_CRAWL_CONCURRENCY` bounds
   how many crawls one caller may *run*, not how many sockets a single crawl opens.
   A global fetch ceiling is the next step if one crawl ever needs bounding.

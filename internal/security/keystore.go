@@ -248,7 +248,7 @@ func (s *KeyStore) Create(ctx context.Context, label string, creditLimit int64) 
 	rec := KeyRecord{
 		ID:          Fingerprint(token),
 		Label:       label,
-		CreatedAt:   time.Now().UTC(),
+		CreatedAt:   nowStamp(),
 		CreditLimit: creditLimit,
 	}
 	if err := s.backend.Save(ctx, rec); err != nil {
@@ -318,7 +318,7 @@ func (s *KeyStore) Revoke(ctx context.Context, id string) (KeyRecord, error) {
 		return rec, nil // idempotent: revoking twice is not an error
 	}
 	rec.Revoked = true
-	rec.RevokedAt = time.Now().UTC()
+	rec.RevokedAt = nowStamp()
 	if err := s.backend.Save(ctx, rec); err != nil {
 		return KeyRecord{}, fmt.Errorf("%w: %w", ErrKeyStoreUnavailable, err)
 	}
@@ -480,6 +480,16 @@ func (s *KeyStore) recordsAuthoritative(ctx context.Context) (map[string]KeyReco
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.snapshot, nil
+}
+
+// nowStamp is the timestamp every record carries.
+//
+// Microsecond precision, not nanosecond: that is what a Postgres timestamptz keeps,
+// and a record that changes when it is read back turns an idempotent revoke into a
+// different answer on the second call. Redis would happily store nanoseconds; the
+// lower precision is the one both stores agree on.
+func nowStamp() time.Time {
+	return time.Now().UTC().Truncate(time.Microsecond)
 }
 
 // Fingerprint is the identity of a key everywhere in the service: the record id,

@@ -143,10 +143,11 @@ func run() error {
 		adminAuth *security.Authenticator
 	)
 	if cfg.AdminKey != "" {
-		backend, berr := security.NewRedisKeyBackend(cfg.RedisURL)
+		backend, closeBackend, berr := buildKeyBackend(rootCtx, cfg, log)
 		if berr != nil {
 			return fmt.Errorf("api key store: %w", berr)
 		}
+		defer closeBackend()
 		keyStore = security.NewKeyStore(backend, security.Config{
 			Prefix:   cfg.KeyPrefix,
 			CacheTTL: cfg.KeyCacheTTL,
@@ -156,7 +157,8 @@ func run() error {
 		adminAuth = security.NewAuthenticator([]string{cfg.AdminKey})
 		log.Info("api key management enabled",
 			"prefix", cfg.KeyPrefix, "max_keys", cfg.MaxAPIKeys,
-			"revocation_latency", cfg.KeyCacheTTL.String())
+			"revocation_latency", cfg.KeyCacheTTL.String(),
+			"backend", cfg.KeyStoreBackend)
 	}
 
 	rateLimiter, closeLimiter, err := buildRateLimiter(cfg, log, metrics)
@@ -524,4 +526,27 @@ func replicaID(cfg *config.Config) string {
 		host = "replica"
 	}
 	return host + "-" + strings.ReplaceAll(cfg.Addr, ":", "_")
+}
+
+// buildKeyBackend picks where key records live.
+//
+// Redis is the default because it is already there and a single-node deployment does
+// not need a second database. Postgres is the durable answer: identity that survives
+// a cache flush, an instance replacement or a bad FLUSHALL. Both satisfy the same
+// KeyBackend interface, so nothing above this function changes.
+func buildKeyBackend(ctx context.Context, cfg *config.Config, log *slog.Logger) (security.KeyBackend, func(), error) {
+	if cfg.KeyStoreBackend == "postgres" {
+		backend, err := security.NewPostgresKeyBackend(ctx, cfg.PostgresURL, log)
+		if err != nil {
+			return nil, nil, err
+		}
+		log.Info("api keys are stored in postgres", "table", "api_keys")
+		return backend, func() { _ = backend.Close() }, nil
+	}
+	backend, err := security.NewRedisKeyBackend(cfg.RedisURL)
+	if err != nil {
+		return nil, nil, err
+	}
+	log.Info("api keys are stored in redis", "note", "set KEY_STORE=postgres for a durable system of record")
+	return backend, func() { _ = backend.Close() }, nil
 }

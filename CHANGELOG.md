@@ -47,6 +47,15 @@ All notable changes to this project. The format follows
 
 ### Added
 
+- **Postgres as the key store (`KEY_STORE=postgres`).** The `KeyBackend` interface
+  gained a second implementation: one `api_keys` table, created on startup, with a
+  partial index on live rows and a single-column `UPDATE` for `last_seen` so a
+  background timestamp write cannot clear a revocation. Redis stays the default and
+  remains the cache, the queue and the counters; Postgres is for identity that must
+  survive a `FLUSHALL` or a replaced instance. Timestamps are now recorded at
+  microsecond precision (`nowStamp`) because that is what `timestamptz` keeps - a
+  round-trip test caught an idempotent revoke answering differently on the second call.
+
 - **Multiple replicas behind a load balancer.** `docker compose up -d --scale api=3`
   now works: the `api` service no longer fixes a `container_name` or a published
   port, and a new `edge` service (nginx) owns the public port and balances across

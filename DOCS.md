@@ -115,6 +115,13 @@ curl -sS -X DELETE http://localhost:8080/keys/9f2c1a7d3b4e5f60 \
 | `409` | `MAX_API_KEYS` reached; revoke something first |
 | `503` | the key store cannot reach Redis |
 
+Where the records live is a choice: `KEY_STORE=redis` (default) keeps them in the
+cache next to the usage counters, which is correct for one node; `KEY_STORE=postgres`
+with `POSTGRES_URL` keeps them in a table (`api_keys`, created on startup) so identity
+survives a `FLUSHALL`, a cache replacement or a new instance. Everything above the
+storage - the fingerprint ids, the one-time plaintext, the revocation rules - is
+identical either way; verified by wiping Redis and watching the same key keep working.
+
 Revocation works from any replica: `POST`, `GET` and `DELETE /keys` read Redis
 before they act, so a key created on one instance can be revoked on another
 immediately. If that read fails the route answers `503` instead of acting on stale

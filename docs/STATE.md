@@ -164,6 +164,8 @@ startup. Defaults from `internal/config/config.go` plus compose-only vars.
 | `RESEARCH_MAX_PAGES_PRO` | `20` |
 | `RESEARCH_MAX_TOKENS_MINI` | `40000` |
 | `RESEARCH_MAX_TOKENS_PRO` | `120000` |
+| `KEY_STORE` | `redis` (or `postgres` for a durable system of record) |
+| `POSTGRES_URL` | `""` (required when `KEY_STORE=postgres`) |
 | `REPLICA_ID` | `derived from hostname + addr` (must be stable across restarts) |
 | `RESEARCH_QUEUE` | `16` (backlog cap **per replica**) |
 | `RESEARCH_RESULT_TTL` | `24*h` |
@@ -334,6 +336,25 @@ CGO_ENABLED=1 CC=gcc go test -race ./internal/research/ ./internal/security/
 MSVC (`vcvars64.bat`) does **not** work: Go's cgo needs a gcc-compatible driver, not
 `cl.exe`. With mingw in place the whole suite runs under the detector in about the
 same time as without it.
+
+## Key storage backend
+
+- `internal/security/pgstore.go` implements the existing `KeyBackend` interface over
+  one table, `api_keys` (`id text primary key, label, created_at, last_seen, revoked,
+  revoked_at, credit_limit`), plus a partial index on live rows.
+- The schema is applied with `CREATE TABLE IF NOT EXISTS` on startup: idempotent, no
+  migration tool yet, because no column has changed shape yet.
+- `TouchSeen` is a single-column `UPDATE`. It must never be "simplified" into a full
+  upsert: that is the write that can clear a revocation.
+- Timestamps are truncated to **microseconds** in `KeyStore` (`nowStamp`), because
+  `timestamptz` keeps microseconds and a record that changes when read back makes an
+  idempotent revoke answer differently on the second call. Found by the round-trip
+  test, not by reading the code.
+- A failure to reach Postgres at startup is fatal: handing out keys it cannot persist
+  is worse than refusing to start.
+- Verified live: a key issued through `POST /keys` landed as a row, survived
+  `FLUSHALL` on Redis (still `200` on `/usage`), and `DELETE /keys/{id}` flipped
+  `revoked` in the table and the key started returning `401`.
 
 ## Research queue
 

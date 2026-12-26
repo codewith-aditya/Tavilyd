@@ -569,6 +569,7 @@ defaults. Highlights:
 | `REQUEST_DEADLINE` | `6s` | hard per-request budget |
 | `RATE_LIMIT_RPS` / `_BURST` | `10` / `20` | per-key token bucket; 0 disables |
 | `RATE_LIMIT_BACKEND` | `local` | `local` = one bucket per process, `redis` = one bucket for the deployment |
+| `KEY_STORE` / `POSTGRES_URL` | `redis` / unset | `postgres` keeps key records in Postgres instead of the cache |
 | `KEY_CRAWL_CONCURRENCY` | `2` | simultaneous `/crawl` + `/map` per key; 0 disables |
 | `CREDIT_LIMIT` | `0` | all-time per-key credit cap; 0 = unlimited, 402 when exceeded |
 | `CREDIT_LIMIT_PERIOD` | `all` | quota window: `all` (lifetime) or `month` (calendar month, UTC) |

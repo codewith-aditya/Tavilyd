@@ -132,6 +132,13 @@ type Config struct {
 	// 0 disables the cap. The counter is per process, so N replicas allow N times
 	// this number until the limiter moves into Redis.
 	KeyCrawlConcurrency int
+	// PostgresURL is the system of record for managed API keys when
+	// KEY_STORE=postgres. Redis stays the cache, the queue and the counters; identity
+	// is the one thing that must survive a FLUSHALL.
+	PostgresURL string
+	// KeyStoreBackend chooses where key records live: "redis" (cache, default) or
+	// "postgres" (durable). The interface above them is identical.
+	KeyStoreBackend string
 	// ReplicaID names this process in the shared research queue. It has to be stable
 	// across restarts: a replica that comes back under a new id finds its own backlog
 	// orphaned and waits for a sibling to adopt it. Empty means "derive it from the
@@ -320,6 +327,8 @@ func LoadFrom(getenv func(string) string) (*Config, error) {
 		KeyCrawlConcurrency: p.int("KEY_CRAWL_CONCURRENCY", 2),
 		RateLimitBackend:    strings.ToLower(p.str("RATE_LIMIT_BACKEND", "local")),
 		ReplicaID:           p.str("REPLICA_ID", ""),
+		PostgresURL:         p.str("POSTGRES_URL", ""),
+		KeyStoreBackend:     strings.ToLower(p.str("KEY_STORE", "redis")),
 		CreditLimit:         p.int("CREDIT_LIMIT", 0),
 		CreditLimitPeriod:   strings.ToLower(p.str("CREDIT_LIMIT_PERIOD", "all")),
 		CreditLimitMonthly:  p.int("CREDIT_LIMIT_MONTHLY", 0),
@@ -502,6 +511,16 @@ func (c *Config) validate(p *parser) {
 	}
 	if c.RateLimitRPS < 0 || c.RateLimitBurst < 1 {
 		p.fail("RATE_LIMIT_RPS must be >= 0 and RATE_LIMIT_BURST >= 1")
+	}
+	switch c.KeyStoreBackend {
+	case "redis", "postgres":
+	default:
+		p.fail("KEY_STORE must be one of: redis, postgres")
+	}
+	if c.KeyStoreBackend == "postgres" && c.PostgresURL == "" {
+		// Defaulting to the local socket would work on a developer machine and fail
+		// on the first restart in production, which is the wrong time to find out.
+		p.fail("POSTGRES_URL is required when KEY_STORE=postgres")
 	}
 	switch c.RateLimitBackend {
 	case "local", "redis":
