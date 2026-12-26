@@ -20,6 +20,45 @@ python3 scripts/quality_eval_extended.py "$KEY" new
 make bench
 ```
 
+## Discovery backend — load and end-to-end split
+
+Two scripts, both usable against any SearXNG-compatible endpoint:
+
+```bash
+# latency percentiles, agreement and engine mix for two endpoints
+BASE_A=http://127.0.0.1:8899/search NAME_A=go-ms BASE_B=http://127.0.0.1:8877/search NAME_B=searxng python3 bench/ab_discovery.py
+
+# one backend, sequential or concurrent
+python3 bench/load_discovery.py --base http://127.0.0.1:8899/search
+python3 bench/load_discovery.py --base http://127.0.0.1:8899/search --concurrency 8
+```
+
+Measured on the workstation against a single Go metasearch binary (70 engines
+enabled, no reranker, 12 fixed queries):
+
+| run | wall | p50 | p95 | success | results/query |
+|---|---|---|---|---|---|
+| sequential | 20.3 s (0.59 req/s) | 1547 ms | 1966 ms | 12/12 | 116.6 |
+| concurrency 8 | 2.9 s (**4.17 req/s**) | 1662 ms | 1674 ms | 12/12 | 109.2 |
+
+Latency stays flat from 1 to 8 concurrent queries: the backends absorb the fan-out, so
+the limit is per-query engine latency, not the HTTP layer. Roughly 3 engines of 70 are
+unresponsive on any given query, which is normal for public engines.
+
+End-to-end through `POST /search` (fast depth, `max_results: 5`, corpus cache cold):
+
+```
+X-Timing: cache=0;search=1307;tier1=7812;tier2=0;rerank=0;total=3510
+```
+
+Discovery is **1.3 s of a 3.5 s request**; the rest is page extraction, which is the
+known floor. A repeat of the same query is a cache hit at ~2 ms.
+
+Caveat recorded on purpose: the "two endpoints" table above is one backend measured
+twice (the dev host has no SearXNG instance left - its port is occupied by the same Go
+binary), so it is a repeatability check, not a comparison. A real SearXNG A/B needs a
+container or a second host; the script supports it as soon as one exists.
+
 ## Search latency — current deployment
 
 10 queries, `max_results=10` for basic and `5` for fast/ultra-fast:
