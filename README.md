@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="site/assets/logo/logo-tile.svg" alt="tavilyd" width="96" height="96">
+  <img src="site/assets/logo/logo-tile.svg" alt="Tavilyd" width="96" height="96">
 </p>
 
 <h1 align="center">tavilyd</h1>
