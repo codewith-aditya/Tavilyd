@@ -233,7 +233,7 @@ func (s *KeyStore) Create(ctx context.Context, label string, creditLimit int64) 
 		return "", KeyRecord{}, fmt.Errorf("%w: label is required", ErrKeyInvalid)
 	}
 
-	current, err := s.records(ctx)
+	current, err := s.recordsAuthoritative(ctx)
 	if err != nil {
 		return "", KeyRecord{}, err
 	}
@@ -280,7 +280,7 @@ func (s *KeyStore) List(ctx context.Context) ([]KeyRecord, error) {
 	if s == nil || s.backend == nil {
 		return nil, ErrKeyStoreUnavailable
 	}
-	recs, err := s.records(ctx)
+	recs, err := s.recordsAuthoritative(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -296,7 +296,8 @@ func (s *KeyStore) List(ctx context.Context) ([]KeyRecord, error) {
 //
 // Revocation is visible to authentication as soon as the snapshot is replaced,
 // which happens here: the operator should not have to wait CacheTTL for a key
-// they just killed.
+// they just killed. It also works from any replica, because the id is looked up
+// after a fresh read rather than in whatever this process had cached.
 func (s *KeyStore) Revoke(ctx context.Context, id string) (KeyRecord, error) {
 	if s == nil || s.backend == nil {
 		return KeyRecord{}, ErrKeyStoreUnavailable
@@ -305,7 +306,7 @@ func (s *KeyStore) Revoke(ctx context.Context, id string) (KeyRecord, error) {
 	if id == "" {
 		return KeyRecord{}, ErrKeyNotFound
 	}
-	recs, err := s.records(ctx)
+	recs, err := s.recordsAuthoritative(ctx)
 	if err != nil {
 		return KeyRecord{}, err
 	}
@@ -403,6 +404,28 @@ func (s *KeyStore) records(ctx context.Context) (map[string]KeyRecord, error) {
 		if snapshot != nil {
 			return snapshot, nil
 		}
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.snapshot, nil
+}
+
+// recordsAuthoritative reloads before answering, and it is what the three
+// administrative operations use instead of records.
+//
+// The cache exists to keep authentication off Redis; it must not be allowed to
+// decide an operator action. Without this, a key issued on replica A cannot be
+// revoked on replica B until B's snapshot expires: B loads its map before the
+// create happened, finds no such id, and answers 404 for up to KEY_CACHE_TTL.
+// The same staleness would hide a fresh key from GET /keys and would let two
+// replicas create past MAX_API_KEYS each on their own cached count.
+//
+// An unreachable backend is an error here rather than a stale answer: telling an
+// operator "revoked" while storage still holds the key would be worse than the
+// 503 they get instead.
+func (s *KeyStore) recordsAuthoritative(ctx context.Context) (map[string]KeyRecord, error) {
+	if err := s.refresh(ctx); err != nil {
 		return nil, err
 	}
 	s.mu.Lock()

@@ -6,6 +6,19 @@ All notable changes to this project. The format follows
 
 ## Unreleased
 
+### Fixed
+
+- **Administrative key calls no longer act on a stale snapshot.** Verified against
+  a real Redis with two replicas: a key issued on one replica could not be revoked
+  on another until `KEY_CACHE_TTL` elapsed, because the second replica answered
+  from the map it had loaded before the create (a `404` for a key that existed).
+  `POST /keys`, `GET /keys` and `DELETE /keys/{id}` now reload from Redis first and
+  answer `503` if that read fails, instead of reporting success against stale data.
+  Authentication still reads the snapshot, so an outage does not log customers out.
+- **A `last_seen` write can no longer undo a revocation.** The timestamp lives in
+  its own hash (`apikeys:v1:seen`) and is written with a field-level `HSET`, so the
+  record - and its `revoked` flag - is never rewritten by a background write.
+
 ### Added
 
 - **Key management API.** `POST /keys` issues a key and returns the plaintext

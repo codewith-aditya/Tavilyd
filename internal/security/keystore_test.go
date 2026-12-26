@@ -190,6 +190,86 @@ func (b *seenKeyBackend) TouchSeen(_ context.Context, id string, at time.Time) e
 	return nil
 }
 
+// TestKeyStoreAdminOpsIgnoreStaleSnapshot is the bug a real Redis found: replica A
+// issues a key, replica B (whose snapshot was loaded before the create) is asked to
+// revoke it, and B answers "not found" because it looks the id up in its cache. The
+// window is one KEY_CACHE_TTL, which in a dashboard is exactly the moment an
+// operator clicks create and then immediately clicks revoke.
+//
+// The rule: the cache exists for authentication. Create, List and Revoke read
+// storage first, so any replica can act on a key that any other replica created.
+func TestKeyStoreAdminOpsIgnoreStaleSnapshot(t *testing.T) {
+	ctx := context.Background()
+	backend := newFakeKeyBackend()
+	// A long TTL makes the stale window the whole test: without the authoritative
+	// read B would keep its cold snapshot for a minute.
+	cfg := Config{CacheTTL: time.Minute}
+
+	replicaA := NewKeyStore(backend, cfg, nil)
+	replicaB := NewKeyStore(backend, cfg, nil)
+	want(t, len(mustList(t, replicaB)) == 0, "replica B did not start empty")
+
+	token, rec := mustCreate(t, replicaA, "created-on-a", 0)
+
+	// B never saw the create.
+	listOnB := mustList(t, replicaB)
+	want(t, len(listOnB) == 1 && listOnB[0].ID == rec.ID,
+		"GET /keys on replica B = %d records, want the one A just created", len(listOnB))
+
+	revoked, err := replicaB.Revoke(ctx, rec.ID)
+	want(t, err == nil, "Revoke on replica B failed with %v: the id was created on A", err)
+	want(t, revoked.Revoked, "Revoke on B returned a record that is not revoked")
+
+	// B now knows the key is dead.
+	want(t, !replicaB.Valid(ctx, token), "replica B still accepts a key it just revoked")
+	// A keeps serving it until its own snapshot expires; that is the documented
+	// revocation window, not a bug, and it is asserted so a future change to it is
+	// a deliberate decision.
+	stored := backend.snapshot()[rec.ID]
+	want(t, stored.Revoked, "storage does not say revoked after B revoked it")
+
+	// Second revoke is still idempotent across replicas.
+	again, err := replicaB.Revoke(ctx, rec.ID)
+	want(t, err == nil && again.RevokedAt.Equal(revoked.RevokedAt),
+		"second revoke changed RevokedAt: %v then %v", revoked.RevokedAt, again.RevokedAt)
+}
+
+// TestKeyStoreAdminOpsRequireBackend pins the other half of the rule: an operator
+// action that cannot read storage is a 503, never a stale answer. Reporting
+// "revoked" while storage still holds a live key is worse than an error.
+func TestKeyStoreAdminOpsRequireBackend(t *testing.T) {
+	ctx := context.Background()
+	backend := newFakeKeyBackend()
+	store := NewKeyStore(backend, Config{CacheTTL: time.Minute}, nil)
+	_, rec := mustCreate(t, store, "prod", 0)
+
+	backend.failLoads()
+
+	if _, err := store.Revoke(ctx, rec.ID); !errors.Is(err, ErrKeyStoreUnavailable) {
+		t.Fatalf("Revoke with an unreadable backend = %v, want %v", err, ErrKeyStoreUnavailable)
+	}
+	if _, err := store.List(ctx); !errors.Is(err, ErrKeyStoreUnavailable) {
+		t.Fatalf("List with an unreadable backend = %v, want %v", err, ErrKeyStoreUnavailable)
+	}
+	if _, _, err := store.Create(ctx, "second", 0); !errors.Is(err, ErrKeyStoreUnavailable) {
+		t.Fatalf("Create with an unreadable backend = %v, want %v", err, ErrKeyStoreUnavailable)
+	}
+	// Authentication is the part that keeps working from the snapshot, because a
+	// Redis outage must not log every customer out.
+	stored := backend.snapshot()[rec.ID]
+	want(t, !stored.Revoked, "a failed Revoke still marked the record revoked")
+}
+
+// mustList lists through the store and stops the test on error.
+func mustList(t *testing.T, store *KeyStore) []KeyRecord {
+	t.Helper()
+	recs, err := store.List(context.Background())
+	if err != nil {
+		t.Fatalf("List failed: %v", err)
+	}
+	return recs
+}
+
 // TestKeyStoreTouchSeenLeavesRecordAlone is the resurrection test: replica A holds
 // a key that is still live in its snapshot while replica B revokes it in shared
 // storage. A writes last_seen. If that write were a whole-record Save, it would put

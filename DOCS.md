@@ -115,6 +115,13 @@ curl -sS -X DELETE http://localhost:8080/keys/9f2c1a7d3b4e5f60 \
 | `409` | `MAX_API_KEYS` reached; revoke something first |
 | `503` | the key store cannot reach Redis |
 
+Revocation works from any replica: `POST`, `GET` and `DELETE /keys` read Redis
+before they act, so a key created on one instance can be revoked on another
+immediately. If that read fails the route answers `503` instead of acting on stale
+data, because a revoke that reports success while storage still holds a live key is
+worse than an error. Authentication is the opposite trade-off: it reads a cached
+snapshot so a Redis blip does not log every customer out.
+
 `ADMIN_KEY` is administrative: it is rejected on `/search`, `/extract` and every
 other billable route, so a leaked customer key and a leaked admin key are not the
 same incident. Managed keys are billed and rate-limited exactly like environment

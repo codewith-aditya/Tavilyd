@@ -211,12 +211,56 @@ startup. Defaults from `internal/config/config.go` plus compose-only vars.
 - A loaded snapshot is trusted for `KEY_CACHE_TTL` (default `30s`), which is the
   worst-case revocation delay on a replica that did not perform the revoke. A
   create or revoke refreshes the local snapshot immediately.
+- **Authentication reads the cache; administration does not.** `Create`, `List`
+  and `Revoke` reload from Redis before acting, because a replica whose snapshot
+  predates a create would otherwise answer `404` for a key that exists (measured
+  against a real Redis: issue on A, revoke on B within the TTL). If that reload
+  fails they answer `503` rather than acting on stale data - a revoke that reports
+  success while storage still holds a live key is worse than an error.
+- `last_seen` is stored in `apikeys:v1:seen`, not inside the record, so a
+  background write cannot rewrite (and thereby undo) a revocation. Verified
+  end-to-end: revoke on B, use the key on A inside its TTL, record still revoked.
 - `MAX_API_KEYS` (default `500`) caps stored records, revoked ones included; a
   full store answers `409`, an unreachable store answers `503`, an unknown or
   wrong admin credential answers `401`.
 - `ADMIN_KEY` is not a customer key: `Server.authenticate` only checks the
   customer authenticator and the key store, so an admin secret on `/search` is a
   `401`.
+
+## Local development without Docker (Windows)
+
+The compose file runs Redis in a container; on a workstation the portable Windows
+build works the same way and is what the key store was verified against.
+
+```bash
+# once: grab the msys2 build from github.com/redis-windows/redis-windows
+gh release download 8.12.2 -R redis-windows/redis-windows \
+  -p 'Redis-8.12.2-Windows-x64-msys2.zip'
+unzip Redis-8.12.2-Windows-x64-msys2.zip -d /f/tools/redis
+
+# every time: loopback only, config in F:/tools/redis/redis-dev.conf
+cd /f/tools/redis && ./redis-server.exe redis-dev.conf
+./redis-cli.exe ping                       # PONG
+
+# and point the API at it
+REDIS_URL=redis://127.0.0.1:6379/0 \
+ADMIN_KEY=$(openssl rand -hex 16) \
+  go run ./cmd/server
+```
+
+`redis-cli.exe HGETALL apikeys:v1` is the quickest way to see what the store
+actually persisted; `apikeys:v1:seen` holds the timestamps separately.
+
+`scripts/e2e_keys_redis.sh` drives two replicas against that Redis and asserts the
+30-odd properties a single unit test cannot reach (cross-replica revoke, the
+revocation window, the last_seen/no-resurrection rule, the no-replay rule). It is
+what found the two multi-replica bugs fixed in this pass, so run it after touching
+the store:
+
+```bash
+REDIS_CLI=/f/tools/redis/redis-cli.exe bash scripts/e2e_keys_redis.sh
+```
+
 
 ## Usage accounting (per key)
 
