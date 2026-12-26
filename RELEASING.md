@@ -76,6 +76,7 @@ Registry for the same tag, for `linux/amd64` and `linux/arm64`:
 |---|---|---|
 | `ghcr.io/<owner>/tavilyd` | `Dockerfile` | `1.0.1`, `1.0`, `latest` |
 | `ghcr.io/<owner>/tavilyd-proxyrelay` | `Dockerfile.relay` | `1.0.1`, `1.0`, `latest` |
+| `ghcr.io/<owner>/tavilyd-mcp` | `Dockerfile.mcp` | `1.0.1`, `1.0`, `latest` |
 
 `needs: release` means a red test run or a broken archive stops both the Release
 and the registry push. OCI labels carry the source repo, version and licence.
@@ -116,8 +117,17 @@ tar -xzf "tavilyd_${TAG#v}_${OS}_${ARCH}.tar.gz"
 VERSION=1.0.1
 docker pull ghcr.io/codewith-aditya/tavilyd:$VERSION
 docker pull ghcr.io/codewith-aditya/tavilyd-proxyrelay:$VERSION
+docker pull ghcr.io/codewith-aditya/tavilyd-mcp:$VERSION
+
 docker run --rm -p 8080:8080 --env-file .env ghcr.io/codewith-aditya/tavilyd:$VERSION
+
+# MCP adapter in streamable-HTTP mode (it talks to the API above)
+docker run --rm -p 8090:8090   -e MCP_API_URL=http://host.docker.internal:8080 -e MCP_API_KEY=$API_KEY   ghcr.io/codewith-aditya/tavilyd-mcp:$VERSION
 ```
+
+The MCP image defaults to `-http :8090`; pass `-` arguments to run it over stdio
+instead (`docker run -i ... tavilyd-mcp`). It has no shell and no curl, so there
+is no HEALTHCHECK: probe `GET /health` on port 8090 from outside.
 
 Two operational notes:
 

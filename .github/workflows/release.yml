@@ -75,6 +75,9 @@ jobs:
           - name: tavilyd-proxyrelay
             dockerfile: Dockerfile.relay
             suffix: "-proxyrelay"
+          - name: tavilyd-mcp
+            dockerfile: Dockerfile.mcp
+            suffix: "-mcp"
     steps:
       - name: Checkout
         uses: actions/checkout@v7.0.1

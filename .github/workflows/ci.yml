@@ -69,9 +69,19 @@ jobs:
           PY
 
   docker:
-    name: docker build
+    name: docker build (${{ matrix.name }})
     runs-on: ubuntu-latest
     needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: api
+            dockerfile: Dockerfile
+          - name: relay
+            dockerfile: Dockerfile.relay
+          - name: mcp
+            dockerfile: Dockerfile.mcp
     steps:
       - name: Checkout
         uses: actions/checkout@v7.0.1
@@ -83,7 +93,8 @@ jobs:
         uses: docker/build-push-action@v7.4.0
         with:
           context: .
+          file: ${{ matrix.dockerfile }}
           push: false
-          tags: tavilyd:ci
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          tags: tavilyd:ci-${{ matrix.name }}
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}

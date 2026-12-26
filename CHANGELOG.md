@@ -64,8 +64,10 @@ All notable changes to this project. The format follows
   linux/darwin/windows on amd64 and arm64, stamps the tag as `main.buildVersion`
   and writes `checksums.txt`.
 - `.github/workflows/release.yml` runs vet + tests, publishes the archives as a
-  GitHub Release on any `v*` tag, then pushes `tavilyd` and
-  `tavilyd-proxyrelay` images to GHCR for both architectures.
+  GitHub Release on any `v*` tag, then pushes `tavilyd`, `tavilyd-proxyrelay` and
+  `tavilyd-mcp` images to GHCR for both architectures.
+- `Dockerfile.mcp` serves the MCP adapter over streamable HTTP on :8090; CI builds
+  all three images on every push so a broken Dockerfile fails before a tag.
 - CI now triggers on `release/v1` and on tags; previously it only ran on `main`,
   a branch this repository does not use.
 - `RELEASING.md` documents the two separate jobs (replaying the tree onto the

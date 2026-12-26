@@ -158,6 +158,7 @@ Container images are published for the same tag (`linux/amd64`, `linux/arm64`):
 ```bash
 docker pull ghcr.io/codewith-aditya/tavilyd:v1.0.1
 docker pull ghcr.io/codewith-aditya/tavilyd-proxyrelay:v1.0.1
+docker pull ghcr.io/codewith-aditya/tavilyd-mcp:v1.0.1
 ```
 
 Each archive holds the API server (`tavilyd`), the MCP adapter (`tavilyd-mcp`)
