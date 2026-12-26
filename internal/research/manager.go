@@ -85,7 +85,9 @@ func (m *Manager) Create(ctx context.Context, job *Job) (<-chan Event, func(), e
 	m.counts[job.Key]++
 	job.Status = StatusPending
 	job.CreatedAt = time.Now().UTC()
-	if err := m.store.Save(ctx, job); err != nil {
+	// Save marshals every field of the job, so it gets a snapshot taken here, under
+	// the lock: a worker may already be writing its own copy otherwise.
+	if err := m.store.Save(ctx, job.Clone()); err != nil {
 		m.counts[job.Key]--
 		m.mu.Unlock()
 		return nil, nil, ErrUnavailable
@@ -135,16 +137,26 @@ func (m *Manager) Cancel(id string) {
 // Get returns the live job if present, else the stored one. An evicted job is
 // not gone for callers: it is still served from the store until its result TTL
 // expires, which is why eviction changes nothing here.
+//
+// The copy happens while the lock is held, and it is a deep copy (Clone): the job in
+// the map keeps being rewritten by the worker that owns it, so returning a copy made
+// outside the lock - or a shallow one sharing the sources slice - hands the caller
+// memory that another goroutine is still writing.
 func (m *Manager) Get(ctx context.Context, id string) (*Job, error) {
-	if m == nil || m.store == nil {
+	if m == nil {
 		return nil, ErrNotFound
 	}
 	m.mu.Lock()
-	job := m.jobs[id]
+	snapshot := m.jobs[id].Clone()
 	m.mu.Unlock()
-	if job != nil {
-		cp := *job
-		return &cp, nil
+	if snapshot != nil {
+		return snapshot, nil
+	}
+	// The live map is consulted first and the store second: an in-memory job is the
+	// freshest answer, and a manager without a store (tests, one-shot tools) can
+	// still serve it.
+	if m.store == nil {
+		return nil, ErrNotFound
 	}
 	return m.store.Get(ctx, id)
 }
@@ -181,40 +193,62 @@ func (m *Manager) run(job *Job) {
 		tier.Pages = m.cfg.ResearchMaxPagesPro
 	}
 
-	ctx, cancel := context.WithTimeout(m.root, deadline)
+	// A manager that was never Start()ed has no root context; a background one keeps
+	// the worker from panicking on a nil context instead of failing the job.
+	root := m.root
+	if root == nil {
+		root = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(root, deadline)
 	defer cancel()
+
+	// The job handed to the engine is the same object readers copy, so every field
+	// the worker sets is set under m.mu, and every copy handed out is a Clone. The
+	// engine routes its own writes through this writer for the same reason.
+	apply := func(fn func(*Job)) {
+		m.mu.Lock()
+		fn(job)
+		m.mu.Unlock()
+	}
+
 	m.mu.Lock()
 	m.active[job.ID] = &activeJob{cancel: cancel}
 	job.Status = StatusInProgress
+	startSnapshot := job.Clone()
 	m.mu.Unlock()
-	_ = m.store.Save(context.Background(), job)
+	_ = m.store.Save(context.Background(), startSnapshot)
 	m.publish(job.ID, Event{Type: "progress", Stage: "planning", Detail: "job started"})
 
 	engine := NewEngine(m.llm, m.tools, tier, m.log)
 	start := time.Now()
-	err := engine.Run(ctx, job, func(ev Event) { m.publish(job.ID, ev) })
-	job.ResponseTime = time.Since(start).Seconds()
+	err := engine.RunWith(ctx, job, apply, func(ev Event) { m.publish(job.ID, ev) })
+	elapsed := time.Since(start).Seconds()
+
+	m.mu.Lock()
+	job.ResponseTime = elapsed
 	if err != nil {
 		job.Status = StatusFailed
 		job.Error = err.Error()
 	} else {
 		job.Status = StatusCompleted
 	}
-	_ = m.store.Save(context.Background(), job)
-
-	m.mu.Lock()
 	delete(m.active, job.ID)
 	m.recordFinishLocked(job)
 	if m.counts[job.Key] > 0 {
 		m.counts[job.Key]--
 	}
+	// One snapshot serves both the store write and the event stream: the job must
+	// not be read field by field after the lock is released.
+	done := job.Clone()
 	m.mu.Unlock()
 
+	_ = m.store.Save(context.Background(), done)
+
 	if err != nil {
-		m.publish(job.ID, Event{Type: "error", Error: job.Error})
+		m.publish(job.ID, Event{Type: "error", Error: done.Error})
 		return
 	}
-	events := job.Content
+	events := done.Content
 	// Send the report in chunks so clients can render progressively.
 	for len(events) > 0 {
 		n := 400
@@ -224,7 +258,7 @@ func (m *Manager) run(job *Job) {
 		m.publish(job.ID, Event{Type: "delta", Delta: events[:n]})
 		events = events[n:]
 	}
-	m.publish(job.ID, Event{Type: "done", Sources: job.Sources, ResponseTime: job.ResponseTime})
+	m.publish(job.ID, Event{Type: "done", Sources: done.Sources, ResponseTime: done.ResponseTime})
 }
 
 func (m *Manager) publish(id string, ev Event) {

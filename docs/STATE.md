@@ -319,6 +319,38 @@ REDIS_CLI=/f/tools/redis/redis-cli.exe bash scripts/e2e_keys_redis.sh
   cap limits *requests*, not the total sockets one request may open. That is the next
   step if a single crawl ever needs bounding.
 
+## Local race detection (Windows)
+
+`go test -race` needs cgo, and this workstation has no gcc on `PATH` by default - so a
+data race is invisible locally while CI (Linux) catches it. The toolchain is installed;
+point the shell at it once per session:
+
+```bash
+export PATH="$PATH:$LOCALAPPDATA/Microsoft/WinGet/Links"   # mingw-w64 (WinLibs)
+CGO_ENABLED=1 CC=gcc go test -race ./internal/research/ ./internal/security/
+```
+
+MSVC (`vcvars64.bat`) does **not** work: Go's cgo needs a gcc-compatible driver, not
+`cl.exe`. With mingw in place the whole suite runs under the detector in about the
+same time as without it.
+
+## Research job state and locking
+
+- One `*Job` per request is written by the worker that owns it and read by
+  `GET /research/{id}`, the SSE handler and the eviction sweeper. All three read
+  under `Manager.mu` and get a **deep copy** (`Job.Clone`: sources slice, raw JSON
+  buffer and file list duplicated), so a reader never holds memory the worker is
+  still writing.
+- The engine does not touch the shared object directly: `Engine.RunWith` reports
+  every mutation through a `JobWriter`, which `Manager.run` binds to the same mutex.
+  `Engine.Run` still exists for single-owner callers (tests) and writes directly.
+- The store write after a job finishes uses a snapshot taken under the lock, so
+  marshal never races with a reader.
+- History: before this, `Get` copied the struct after unlocking and the engine wrote
+  fields on its own goroutine. It was invisible in CI because the race window is a
+  few instructions wide, and unprovable on Windows where there is no gcc for
+  `-race`; the Linux CI job is what checks it.
+
 ## Research job retention
 
 - **Heap and Redis retain separately.** `RESEARCH_JOB_TTL` (default `30m`) evicts a

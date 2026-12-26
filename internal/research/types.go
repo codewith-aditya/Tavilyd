@@ -63,6 +63,44 @@ type Job struct {
 	Tokens         int             `json:"tokens,omitempty"`
 }
 
+// JobWriter applies a mutation to a job while the manager holds the lock that
+// protects it. Everything that writes to a live job goes through one of these,
+// because the same job is read by GET /research/{id}, by the SSE handler and by the
+// eviction sweeper - from other goroutines.
+//
+// Pass nil where there is a single owner (tests, one-shot helpers): the helper then
+// applies the mutation directly.
+type JobWriter func(fn func(*Job))
+
+// Clone returns a copy the caller may keep after the lock is released.
+//
+// It is deep enough for the fields the engine rewrites in place: the sources slice
+// and the raw JSON body. Strings are immutable, so copying the struct's string
+// headers is enough for them. Without this, a reader holding a "copy" would still
+// share the backing array of Sources with the job that is still being written.
+func (j *Job) Clone() *Job {
+	if j == nil {
+		return nil
+	}
+	cp := *j
+	if j.Sources != nil {
+		cp.Sources = append([]Source(nil), j.Sources...)
+	}
+	if j.ContentJSON != nil {
+		cp.ContentJSON = append(cp.ContentJSON[:0:0], j.ContentJSON...)
+	}
+	if j.Files != nil {
+		cp.Files = append([]File(nil), j.Files...)
+	}
+	if j.IncludeDomains != nil {
+		cp.IncludeDomains = append([]string(nil), j.IncludeDomains...)
+	}
+	if j.ExcludeDomains != nil {
+		cp.ExcludeDomains = append([]string(nil), j.ExcludeDomains...)
+	}
+	return &cp
+}
+
 // File is an uploaded text source.
 type File struct {
 	Name    string
@@ -93,4 +131,14 @@ type Tier struct {
 	ReportMin   int
 	ReportMax   int
 	SearchDepth string
+}
+
+// writeJob applies one mutation, either through the caller's writer or directly when
+// there is a single owner. One helper keeps the nil check out of every call site.
+func writeJob(apply JobWriter, job *Job, fn func(*Job)) {
+	if apply != nil {
+		apply(fn)
+		return
+	}
+	fn(job)
 }

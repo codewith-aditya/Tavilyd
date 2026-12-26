@@ -8,6 +8,13 @@ All notable changes to this project. The format follows
 
 ### Fixed
 
+- **A running research job was read and written without a lock.** `GET
+  /research/{id}` copied the `*Job` after releasing `Manager.mu`, while the worker
+  was still rewriting `Status`, `Content` and `Sources` on the same object, and the
+  engine wrote those fields directly from its own goroutine. The read now happens
+  under the lock and returns a deep copy (`Job.Clone`), the engine reports its
+  writes through a `JobWriter` the manager wires to the same mutex, and the store
+  write gets a snapshot instead of the live object. `-race` on CI is the check.
 - **SIGTERM drains instead of aborting.** Every request inherited the context the
   signal cancelled, so `http.Server.Shutdown` had nothing healthy left to wait for:
   a restart truncated in-flight searches, crawls and SSE streams instead of letting

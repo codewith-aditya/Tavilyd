@@ -95,22 +95,35 @@ var (
 	}
 )
 
-// Run executes the loop and mutates job. Content/citations are finalized by the
-// manager after Run returns.
+// Run executes the loop and mutates job directly. It is for callers that own the
+// job exclusively (tests, one-shot tools); the manager uses RunWith.
 func (e *Engine) Run(ctx context.Context, job *Job, emit func(Event)) error {
+	return e.RunWith(ctx, job, nil, emit)
+}
+
+// RunWith executes the loop and reports every mutation through apply.
+//
+// The manager passes a writer that takes its mutex, because the job it hands over is
+// the same object GET /research/{id} copies and the eviction sweeper inspects. With a
+// nil apply the engine writes the fields itself, which is only safe for a single
+// owner. Content and citations are finalized by the manager after RunWith returns.
+func (e *Engine) RunWith(ctx context.Context, job *Job, apply JobWriter, emit func(Event)) error {
 	e.emit = emit
 	defer func() {
 		e.mu.Lock()
-		job.LLMCalls = e.budget.llmCalls
-		job.PagesRead = e.budget.pages
-		job.Tokens = e.budget.tokens
+		llmCalls, pages, tokens := e.budget.llmCalls, e.budget.pages, e.budget.tokens
 		e.mu.Unlock()
+		writeJob(apply, job, func(j *Job) {
+			j.LLMCalls = llmCalls
+			j.PagesRead = pages
+			j.Tokens = tokens
+		})
 	}()
 
 	if job.Model == "auto" {
 		tier := e.classify(ctx, job.Input)
 		if tier != "" && tier != job.Model {
-			job.Model = tier
+			writeJob(apply, job, func(j *Job) { j.Model = tier })
 			e.applyTier(tier)
 		}
 	}
@@ -143,7 +156,7 @@ func (e *Engine) Run(ctx context.Context, job *Job, emit func(Event)) error {
 		if ctx.Err() != nil {
 			break
 		}
-		job.Round = round + 1
+		writeJob(apply, job, func(j *Job) { j.Round = round + 1 })
 		e.progress("searching", fmt.Sprintf("round %d: %d queries", round+1, len(queries)))
 		found := e.searchAll(ctx, queries)
 		newSources := 0
@@ -207,9 +220,11 @@ func (e *Engine) Run(ctx context.Context, job *Job, emit func(Event)) error {
 		if err != nil {
 			return fmt.Errorf("final JSON: %w", err)
 		}
-		job.ContentJSON = raw
-		job.Content = string(raw)
-		job.Sources = publicSources(sources)
+		writeJob(apply, job, func(j *Job) {
+			j.ContentJSON = raw
+			j.Content = string(raw)
+			j.Sources = publicSources(sources)
+		})
 		return nil
 	}
 	report, err := e.writeMarkdown(writeCtx, job.Input, sources)
@@ -218,8 +233,10 @@ func (e *Engine) Run(ctx context.Context, job *Job, emit func(Event)) error {
 	}
 	cleaned, cited := VerifyCitations(report, sources)
 	cleaned = RenderCitations(cleaned, cited, job.CitationFormat, time.Now())
-	job.Content = cleaned
-	job.Sources = publicSources(cited)
+	writeJob(apply, job, func(j *Job) {
+		j.Content = cleaned
+		j.Sources = publicSources(cited)
+	})
 	if len(cited) == 0 {
 		withNotes := 0
 		for _, src := range sources {
