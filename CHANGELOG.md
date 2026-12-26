@@ -47,6 +47,15 @@ All notable changes to this project. The format follows
 
 ### Added
 
+- **Multiple replicas behind a load balancer.** `docker compose up -d --scale api=3`
+  now works: the `api` service no longer fixes a `container_name` or a published
+  port, and a new `edge` service (nginx) owns the public port and balances across
+  every replica - least-conn, two failures before a replica is parked, retry on the
+  next one, keep-alive upstreams, and buffering off for `/research`. Config lives in
+  `deploy/nginx/tavilyd-lb.conf`, and `docs/SCALING.md` lists what is shared (keys,
+  rate limit, cache, usage, research) and what is per replica (LRU, crawl counter,
+  backlog ownership, metrics ports).
+
 - **The research queue survives a restart and a dead replica.** The backlog moved from
   an in-process channel to Redis, one list per replica
   (`research:q:v1:<replica>`), with in-flight ids in a processing list and a 15s

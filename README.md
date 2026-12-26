@@ -106,6 +106,7 @@ support, so its body shows the lifetime shape only.
 | [GPU architecture](docs/tavilyd-gpu-architecture.md) | reranker sidecar, CDI, FP16, VRAM, fallback |
 | [CPU architecture](docs/tavilyd-cpu-architecture.md) | CPU-only override, TEI batch limits, sizing |
 | [Deployment state](docs/STATE.md) | every env var and default, current production config, known traps |
+| [Scaling](docs/SCALING.md) | more than one replica: what is shared, what is per replica, load balancer, failover |
 
 **Status:** Tavily SDK/contract tests are green; cold `basic` p50 is ~2.8 s and `fast` ~2.1 s on the current proxied
 deployment (targets are 1.8 s / 1.2 s — see [BENCHMARKS.md](BENCHMARKS.md)).

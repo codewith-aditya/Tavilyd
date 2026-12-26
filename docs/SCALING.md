@@ -1,0 +1,89 @@
+# Running more than one replica
+
+Everything needed for two or more API replicas is in place; this document says what
+becomes shared, what stays per replica, and how to run and verify it.
+
+## What is shared (Redis)
+
+| thing | key | why it had to move |
+|---|---|---|
+| API keys | `apikeys:v1` (+ `apikeys:v1:seen`) | a key issued on A must work on B |
+| rate limit bucket | `rl:v1:<hash>` | per-process buckets multiply the limit by the replica count |
+| usage counters | `usage:v2*` | an invoice must not depend on which replica answered |
+| search cache | `cache:*` | a cache hit on B for a query A already paid for |
+| idempotency records | cache keys | a retry landing on another replica must replay |
+| research jobs, results | `research:job:*` | polling must work from any replica |
+| research backlog | `research:q:v1:<replica>` | a restart must not lose queued work |
+
+## What stays per replica (and why that is fine)
+
+| thing | consequence |
+|---|---|
+| in-process LRU (search) | a repeat query costs a Redis read on the "wrong" replica. Bounded by `CACHE_TTL`, no correctness issue |
+| per-key crawl/map counter | `N` replicas allow `N × KEY_CRAWL_CONCURRENCY` simultaneous crawls. Raise awareness, not a bug: each replica still bounds its own share |
+| research backlog | a job runs on the replica that accepted it (its SSE subscriber lives there). If that replica dies, a sibling adopts the id after ≤ ~25s |
+| `/metrics` and pprof listeners | both bind `127.0.0.1:9090` / `:6060`. In containers that is fine (own namespace); on one host give each replica `METRICS_ADDR` / `PPROF_ADDR` |
+
+## Docker Compose
+
+The `edge` service is nginx and is the only thing that publishes a port:
+
+```bash
+docker compose up -d --build
+docker compose up -d --scale api=3        # 3 replicas behind the edge
+docker compose logs -f edge               # upstream_addr in the access log
+```
+
+`api` has no `container_name` and no published port on purpose: Compose refuses to
+scale a service with either. Its healthcheck (`/server -healthcheck`) is what the
+`depends_on` chain and `docker compose ps` read.
+
+The edge config lives in `deploy/nginx/tavilyd-lb.conf`: `least_conn`, two failures
+before a replica is marked down for 10s, `proxy_next_upstream` so a request that hits
+a restarting replica is retried on the next one, keep-alive to the backends, and a
+separate `/research` location with buffering off for SSE.
+
+Without Docker, the same file works in a self-hosted nginx: replace the
+`server api:8080 resolve` line with your addresses and drop the `resolver` line.
+
+## Capacity notes
+
+- A replica is CPU-bound on extraction and cleaning, and memory-bound on the caches.
+  `mem_limit: 4g` is the shipped ceiling; measure before doubling it.
+- The reranker and SearXNG are shared, so adding replicas multiplies *their* load too.
+  `TEI_PARALLELISM` and `RERANK_BATCH_SIZE` are the per-replica knobs to revisit.
+- Chromium tabs (`BROWSER_MAX_TABS`, default 8) are per replica as well.
+- Each replica keeps its own research worker pool; `RESEARCH_QUEUE` is a per-replica
+  depth cap, not a global one.
+
+## Failover behaviour
+
+| failure | what a client sees |
+|---|---|
+| replica restarting (graceful) | nothing: SIGTERM drains in-flight requests, the LB retries the few that arrive during the gap |
+| replica killed hard | the LB retries onto a healthy replica once; SSE connections to the dead replica drop and the client reconnects |
+| research job's replica dies | the job is adopted by a sibling after ≤ ~25s (liveness TTL + reclaim tick) and finishes there; `GET /research/{id}` reports it |
+| Redis down | rate limiting and key lookup fail open/degrade as documented; research and usage writes error out |
+
+## Verifying it yourself
+
+```bash
+# 1. two replicas on one host, one Redis
+REPLICA_ID=A HTTP_ADDR=:18091 METRICS_ADDR=127.0.0.1:19091 ./server &
+REPLICA_ID=B HTTP_ADDR=:18092 METRICS_ADDR=127.0.0.1:19092 ./server &
+# 2. the edge config, with 127.0.0.1:18091 / :18092 as upstreams
+nginx -c deploy/nginx/tavilyd-lb.conf
+# 3. traffic splits, and stops splitting when one replica dies
+for i in $(seq 20); do curl -s -o /dev/null localhost:8080/usage -H "Authorization: Bearer $KEY"; done
+#    nginx access log: up=... alternating between the two addresses
+kill %2                     # hard kill replica B
+curl -s -o /dev/null -w '%{http_code}\n' localhost:8080/usage -H "Authorization: Bearer $KEY"   # 200, retried
+```
+
+Recorded results on this workstation (two replicas, nginx 1.29, shared Redis):
+20 requests split 10/10; with `RATE_LIMIT_BACKEND=redis` and `burst=3` the fourth
+request was refused no matter which replica answered; a research job created on
+replica B was polled through the load balancer while replica A answered half the
+polls and completed normally; after `taskkill` on replica B, 10 of 10 requests
+returned 200 (nginx logged `up=127.0.0.1:18092,` for the two that were retried) and
+then stopped selecting the dead replica at all.

@@ -43,7 +43,7 @@ These are the prerequisites for running more than one API replica.
 
 | | item | why |
 |---|---|---|
-| [ ] | two or more API replicas behind a load balancer | only sane after Phase 2 |
+| [x] | two or more API replicas behind a load balancer (`edge` nginx, `--scale api=N`) | only sane after Phase 2 |
 | [ ] | Postgres for keys and audit | Redis is a cache; it should not be the system of record for identity |
 | [ ] | regional deployment with a health-based failover | latency and blast radius, not vanity |
 

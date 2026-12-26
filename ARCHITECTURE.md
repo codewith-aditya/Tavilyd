@@ -353,6 +353,8 @@ duplicates are collapsed in-process with `singleflight` before the handler runs.
   configured limit. `RATE_LIMIT_BACKEND=redis` removes that for the request rate
   (one shared token bucket, fail-open on a Redis outage); the per-caller crawl/map
   cap is still per process and is the remaining piece of the same work item.
+- More than one replica on one host needs distinct `METRICS_ADDR` / `PPROF_ADDR`;
+  inside containers the namespaces already separate them. See `docs/SCALING.md`.
 - The research backlog is per replica, not a single shared stream. That keeps the SSE
   subscriber and its worker in one process; the cost is that a job waits for its own
   replica unless that replica dies, at which point a sibling adopts it after roughly
