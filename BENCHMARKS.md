@@ -20,44 +20,64 @@ python3 scripts/quality_eval_extended.py "$KEY" new
 make bench
 ```
 
-## Discovery backend — load and end-to-end split
+## Discovery backend — SearXNG vs a Go metasearch engine
 
-Two scripts, both usable against any SearXNG-compatible endpoint:
+Both backends were run at the same time, in containers on the same host, so they share
+one egress IP, one DNS path and one machine. Two experiments, because "default config"
+and "same engines" answer different questions.
+
+### 1. Default configuration (what a fresh install does)
+
+SearXNG `searxng/searxng:latest` with JSON enabled; the Go engine with its 70 enabled
+engines. 12 fixed queries, two rounds, sequential:
+
+| backend | ok | p50 | p95 | results/query | notes |
+|---|---|---|---|---|---|
+| Go metasearch | 20/20 | 1164 ms | 1760 ms | **114.4** | 8-9 engines answering per query, stable across rounds |
+| SearXNG | 20/20 | 383 ms | 865 ms | 12.0 | only `google cse` answered; round 2 returned **0 results** for every query once Google throttled it |
+
+The SearXNG run is fast because it is nearly empty: 20 results in round one, then HTTP
+200 with `results: []` in round two. That is the dangerous shape for a search product —
+a 200 with nothing in it, with no error for the caller to notice.
+
+### 2. Matched engine set (`engines=bing,brave,wikipedia` on both)
+
+8 queries, container against container:
+
+| backend | p50 | mean | results/query | empty responses |
+|---|---|---|---|---|
+| Go metasearch | **554 ms** | 542 ms | 13.2 | 0/8 |
+| SearXNG | 975 ms | 1030 ms | **33.0** | 0/8 |
+
+SearXNG returns ~2.5× more results per engine set and takes ~1.8× longer; the top-10 URL
+overlap between them is **0.52** (mean Jaccard over 5 queries, 0.33-0.82 per query), so
+they are not returning the same list twice — SearXNG surfaces more, the Go engine
+surfaces less and faster.
+
+### What this means for tavilyd
+
+- tavilyd needed **no code change** for the Go engine: `SEARXNG_URL` pointing at it was
+  enough. The JSON carries `query`, `results[].url/title/content/engine/score/category`,
+  `number_of_results`, `unresponsive_engines` and `publishedDate`, which is what the
+  client parses; only `thumbnail` is absent (the Go engine emits `thumbnail_src`, which
+  matters only for image results).
+- On a datacenter IP, engine **breadth** decides whether a backend works at all. SearXNG's
+  curated set was blocked; the Go engine's wider set still produced 114 results/query.
+- Per-query latency is not where either wins: discovery is 1.3 s of a 3.5 s `POST /search`
+  (`cache=0;search=1307;tier1=7812;tier2=0;total=3510`), and extraction is the rest.
+
+### Reproducing
 
 ```bash
-# latency percentiles, agreement and engine mix for two endpoints
-BASE_A=http://127.0.0.1:8899/search NAME_A=go-ms BASE_B=http://127.0.0.1:8877/search NAME_B=searxng python3 bench/ab_discovery.py
+docker run -d --name searxng-bench -p 8887:8080 -v ./searxng-settings:/etc/searxng searxng/searxng:latest
+docker build -t metasearch:bench .            # in the metasearch repository
+docker run -d --name ms-bench -p 8898:8888 -e METASUCHERENGINE_BIND_ADDRESS=0.0.0.0 metasearch:bench
 
-# one backend, sequential or concurrent
-python3 bench/load_discovery.py --base http://127.0.0.1:8899/search
-python3 bench/load_discovery.py --base http://127.0.0.1:8899/search --concurrency 8
+BASE_A=http://127.0.0.1:8898/search NAME_A=meta BASE_B=http://127.0.0.1:8887/search NAME_B=searxng python3 bench/ab_discovery.py
 ```
 
-Measured on the workstation against a single Go metasearch binary (70 engines
-enabled, no reranker, 12 fixed queries):
-
-| run | wall | p50 | p95 | success | results/query |
-|---|---|---|---|---|---|
-| sequential | 20.3 s (0.59 req/s) | 1547 ms | 1966 ms | 12/12 | 116.6 |
-| concurrency 8 | 2.9 s (**4.17 req/s**) | 1662 ms | 1674 ms | 12/12 | 109.2 |
-
-Latency stays flat from 1 to 8 concurrent queries: the backends absorb the fan-out, so
-the limit is per-query engine latency, not the HTTP layer. Roughly 3 engines of 70 are
-unresponsive on any given query, which is normal for public engines.
-
-End-to-end through `POST /search` (fast depth, `max_results: 5`, corpus cache cold):
-
-```
-X-Timing: cache=0;search=1307;tier1=7812;tier2=0;rerank=0;total=3510
-```
-
-Discovery is **1.3 s of a 3.5 s request**; the rest is page extraction, which is the
-known floor. A repeat of the same query is a cache hit at ~2 ms.
-
-Caveat recorded on purpose: the "two endpoints" table above is one backend measured
-twice (the dev host has no SearXNG instance left - its port is occupied by the same Go
-binary), so it is a repeatability check, not a comparison. A real SearXNG A/B needs a
-container or a second host; the script supports it as soon as one exists.
+SearXNG needs `search.formats: [html, json]`, `general.contact_url` (the wikipedia
+engine refuses to load without it) and `server.limiter: false` for a benchmark.
 
 ## Search latency — current deployment
 
