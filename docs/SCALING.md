@@ -80,6 +80,34 @@ kill %2                     # hard kill replica B
 curl -s -o /dev/null -w '%{http_code}\n' localhost:8080/usage -H "Authorization: Bearer $KEY"   # 200, retried
 ```
 
+## Verified with Docker Compose
+
+The repository's own compose file, on Docker 29.10 / Compose v5.8.1, Windows + WSL2:
+
+```bash
+docker compose up -d --no-deps redis
+docker compose up -d --no-deps --scale api=3 api     # tavilyd-api-1/2/3, all healthy
+docker compose up -d --no-deps edge
+```
+
+`--no-deps` is what makes a cut-down stack possible: it skips SearXNG, the reranker
+and the browser, so `api` starts without them. In that state `/health` answers 200
+with those dependencies reported as down, and `/readyz` answers **503** - correctly,
+because readiness means "I can serve searches", and it cannot. Bring the full stack up
+(`docker compose up -d`) on a host with the GPU and the search sidecar.
+
+Measured through the edge on that stack:
+
+| check | result |
+|---|---|
+| `--scale api=3` | three containers created, all `healthy` (no `container_name`, no published port on `api`) |
+| 12 requests | 4 / 4 / 4 across the three container IPs, from the edge access log |
+| shared limit, burst 3 | 3 × 200 across three different containers, then 2 × 429 - one Redis bucket |
+| `docker kill tavilyd-api-2` | 9 / 9 requests still 200, routed to the two survivors |
+| edge access log | JSON lines with `upstream`, `rt` and the forwarded request id, so a retry shows as `"10.0.0.5:8080, 10.0.0.4:8080"` |
+
+Stop a scaled stack with `docker compose down` (or `--scale api=1` to shrink it).
+
 Recorded results on this workstation (two replicas, nginx 1.29, shared Redis):
 20 requests split 10/10; with `RATE_LIMIT_BACKEND=redis` and `burst=3` the fourth
 request was refused no matter which replica answered; a research job created on
