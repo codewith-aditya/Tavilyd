@@ -97,6 +97,7 @@ support, so its body shows the lifetime shape only.
 | [Benchmarks](BENCHMARKS.md) | measured latency, 60/100-query judged evals, engine/proxy/GPU numbers |
 | [Docs index](DOCS.md) | API quick reference, auth, SDK base-URL examples, Exa facade, health model |
 | [Contributing](CONTRIBUTING.md) | dev setup, tests, PR checklist, adding config/engines |
+| [Roadmap](ROADMAP.md) | the path from "runs in production" to "operable by a team", phase by phase |
 | [Security](SECURITY.md) | private vulnerability reporting, scope, operator hardening |
 | [Website source](site/README.md) | static landing/docs/status/MCP pages served at astragpt.dev |
 | [MCP server](docs/mcp.md) | stdio + HTTP tools, client setup, security and troubleshooting |
