@@ -9,7 +9,12 @@ import (
 )
 
 // Version is reported by /health and the root endpoint.
-const Version = "1.0.0"
+// Version is the fallback a binary reports if it was built without -ldflags.
+//
+// Release binaries get the tag injected (`-X main.buildVersion`), but `go build` and
+// `go run` do not, so this constant has to be bumped with the tag or /health lies
+// about which code is running.
+const Version = "1.1.0"
 
 type depStatus struct {
 	Status    string `json:"status"`

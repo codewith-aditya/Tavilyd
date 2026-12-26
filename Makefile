@@ -1,5 +1,7 @@
 GO            ?= go
-VERSION       ?= 1.0.0
+# Derived from the tree: a clean tag gives 1.1.0, a few commits past it gives
+# 1.1.0-3-gabc1234, and -dirty says the working tree is not what the tag describes.
+VERSION       ?= $(shell git describe --tags --always --dirty 2>/dev/null | sed 's/^v//' || echo 0.0.0)
 BINARY        ?= bin/server
 IMAGE         ?= tavilyd:$(VERSION)
 COMPOSE       ?= docker compose
