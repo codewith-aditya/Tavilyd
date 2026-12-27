@@ -3,8 +3,8 @@ name: release
 # Push a tag and this workflow publishes a GitHub Release with static binaries
 # for every supported platform plus a checksums file.
 #
-#   git tag -a v1.1.0 -m "tavilyd v1.1.0"
-#   git push origin v1.1.0
+#   git tag -a v1.1.1 -m "tavilyd v1.1.1"
+#   git push origin v1.1.1
 
 on:
   push:

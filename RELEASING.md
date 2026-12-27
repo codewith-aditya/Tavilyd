@@ -48,8 +48,8 @@ tree that fails `go vet` or `go test`.
 Tagging is the whole trigger:
 
 ```bash
-git tag -a v1.1.0 -m "tavilyd v1.1.0"
-git push origin v1.1.0
+git tag -a v1.1.1 -m "tavilyd v1.1.1"
+git push origin v1.1.1
 ```
 
 `.github/workflows/release.yml` then:
@@ -75,9 +75,9 @@ Registry for the same tag, for `linux/amd64` and `linux/arm64`:
 
 | image | from | tags |
 |---|---|---|
-| `ghcr.io/<owner>/tavilyd` | `Dockerfile` | `1.1.0`, `1.1`, `latest` |
-| `ghcr.io/<owner>/tavilyd-proxyrelay` | `Dockerfile.relay` | `1.1.0`, `1.1`, `latest` |
-| `ghcr.io/<owner>/tavilyd-mcp` | `Dockerfile.mcp` | `1.1.0`, `1.1`, `latest` |
+| `ghcr.io/<owner>/tavilyd` | `Dockerfile` | `1.1.1`, `1.1`, `latest` |
+| `ghcr.io/<owner>/tavilyd-proxyrelay` | `Dockerfile.relay` | `1.1.1`, `1.1`, `latest` |
+| `ghcr.io/<owner>/tavilyd-mcp` | `Dockerfile.mcp` | `1.1.1`, `1.1`, `latest` |
 
 `needs: release` means a red test run or a broken archive stops both the Release
 and the registry push. OCI labels carry the source repo, version and licence.
@@ -90,7 +90,7 @@ The version is stamped into the server binary with
 ### Reproducing a release locally
 
 ```bash
-bash scripts/release.sh v1.1.0 dist
+bash scripts/release.sh v1.1.1 dist
 ls -lh dist
 (cd dist && sha256sum -c checksums.txt)
 ```
@@ -103,7 +103,7 @@ so a local run is a real rehearsal.
 ### Verifying a download
 
 ```bash
-TAG=v1.1.0
+TAG=v1.1.1
 OS=linux; ARCH=amd64
 curl -LO "https://github.com/codewith-aditya/tavilyd/releases/download/$TAG/tavilyd_${TAG#v}_${OS}_${ARCH}.tar.gz"
 curl -LO "https://github.com/codewith-aditya/tavilyd/releases/download/$TAG/checksums.txt"
@@ -115,7 +115,7 @@ tar -xzf "tavilyd_${TAG#v}_${OS}_${ARCH}.tar.gz"
 ### Using the published images
 
 ```bash
-VERSION=1.1.0
+VERSION=1.1.1
 docker pull ghcr.io/codewith-aditya/tavilyd:$VERSION
 docker pull ghcr.io/codewith-aditya/tavilyd-proxyrelay:$VERSION
 docker pull ghcr.io/codewith-aditya/tavilyd-mcp:$VERSION

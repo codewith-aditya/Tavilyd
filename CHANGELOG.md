@@ -4,7 +4,11 @@ All notable changes to this project. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow the
 tag this repository was cut from.
 
-## Unreleased
+## 1.1.1 — 2026-12-27
+
+A correctness release for research. Two counter leaks turned the per-key limit
+into a permanent 429, and the two refusals behind that 429 now say which one they
+are.
 
 ### Fixed
 
