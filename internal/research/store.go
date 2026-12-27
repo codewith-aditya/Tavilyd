@@ -40,7 +40,7 @@ func (s *Store) Save(ctx context.Context, job *Job) error {
 	if s == nil {
 		return ErrUnavailable
 	}
-	b, err := json.Marshal(job)
+	b, err := marshalJob(job)
 	if err != nil {
 		return err
 	}
@@ -63,10 +63,39 @@ func (s *Store) Get(ctx context.Context, id string) (*Job, error) {
 	if err != nil {
 		return nil, ErrUnavailable
 	}
-	var job Job
-	if err := json.Unmarshal(b, &job); err != nil {
+	return unmarshalJob(b)
+}
+
+// storedJob is what actually goes into Redis.
+//
+// Job.Key carries json:"-", which is right for the API - a job body must never echo
+// the key it was billed to - but wrong for storage: the worker reloads the job to run
+// it, and without the key it cannot charge usage to the right caller, nor release the
+// per-key slot it is holding. The wrapper keeps both properties: the API sees no key,
+// the store keeps one.
+type storedJob struct {
+	Job
+	Key string `json:"key,omitempty"`
+}
+
+// marshalJob encodes a job for Redis, keeping the key the API hides.
+func marshalJob(job *Job) ([]byte, error) {
+	if job == nil {
+		return nil, errors.New("nil job")
+	}
+	return json.Marshal(storedJob{Job: *job, Key: job.Key})
+}
+
+// unmarshalJob decodes a stored job. A record written before the key was persisted has
+// no "key" field; it decodes with Key == "" and the caller treats that as "unknown
+// owner", which is exactly what the counter code has to tolerate.
+func unmarshalJob(b []byte) (*Job, error) {
+	var stored storedJob
+	if err := json.Unmarshal(b, &stored); err != nil {
 		return nil, err
 	}
+	job := stored.Job
+	job.Key = stored.Key
 	return &job, nil
 }
 

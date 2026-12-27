@@ -161,13 +161,31 @@ func (m *Manager) Create(ctx context.Context, job *Job) (<-chan Event, func(), e
 // backlog. Cancelling a job that another replica owns is out of scope - the id is not
 // in this replica's list, and reaching into a sibling's list would need a lock the
 // queue does not have.
+//
+// A cancelled queued job also gives its per-key slot back. Without that, the SSE
+// disconnect path (which cancels whatever it was waiting for) leaked a slot per
+// disconnect, and enough of them exhausted the key permanently - the same symptom as
+// the double-count bug, from a different direction. A running job is left alone: run()
+// owns that decrement.
 func (m *Manager) Cancel(id string) {
 	m.mu.Lock()
 	aj := m.active[id]
+	job, queued := m.jobs[id]
+	// Only a job that never started holds a slot that nothing else will release.
+	pending := queued && job != nil && job.Status == StatusPending
 	m.mu.Unlock()
+
 	if aj != nil && aj.cancel != nil {
 		aj.cancel()
 		return
+	}
+	if pending {
+		m.mu.Lock()
+		if m.counts[job.Key] > 0 {
+			m.counts[job.Key]--
+		}
+		delete(m.jobs, id)
+		m.mu.Unlock()
 	}
 	if m.queue != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
@@ -278,10 +296,11 @@ func (m *Manager) loadQueued(ctx context.Context, id string) (*Job, error) {
 		return nil, nil
 	}
 	m.jobs[id] = job
-	// A reclaimed job was counted on the replica that accepted it, so this count can
-	// go negative from this process's point of view. The per-key admission check only
-	// needs an upper bound, and the run path clamps at zero.
-	m.counts[job.Key]++
+	// Deliberately not counting here. Create already took the per-key slot for this
+	// job, and a reclaimed job's slot belongs to the replica that accepted it - adding
+	// one here charged every job twice and, when the stored copy carried no key, charged
+	// the empty key while the real one was never released. That combination turned the
+	// per-key cap into a permanent 429 after MAX_JOBS_PER_KEY requests.
 	m.mu.Unlock()
 	return job, nil
 }
