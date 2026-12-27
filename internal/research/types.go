@@ -5,6 +5,7 @@ package research
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -19,8 +20,110 @@ const (
 // ErrNotFound is returned for unknown job ids.
 var ErrNotFound = errors.New("research job not found")
 
-// ErrBusy means the queue or the per-key concurrency limit is exhausted.
-var ErrBusy = errors.New("research queue is full")
+// ErrBusy is the umbrella: a caller that only checks "is the service busy" keeps
+// working, and the API keeps answering 429 for it.
+var ErrBusy = errors.New("research busy")
+
+// ErrBusyKeyLimit is one condition behind that 429: this credential already has its
+// allowed number of research jobs running.
+var ErrBusyKeyLimit = errors.New("research key limit reached")
+
+// ErrBusyQueue is the other, and it is a different thing: the backlog itself is full,
+// so the answer is "retry shortly" rather than "wait for your own job".
+var ErrBusyQueue = errors.New("research queue full")
+
+// BusyKind says which of those two happened.
+type BusyKind int
+
+const (
+	// BusyKeyLimit means the caller's own jobs are the reason for the refusal.
+	BusyKeyLimit BusyKind = iota + 1
+	// BusyQueue means the shared backlog is the reason, whatever the caller is doing.
+	BusyQueue
+)
+
+// BusyError carries the numbers behind a refusal.
+//
+// A 429 that says "queue is full" when the real reason is "you already have two jobs
+// running" sends the caller to the wrong remedy: one waits, the other should stop
+// firing. The counts live here so the response can name the limit, the current value,
+// and what to do about it.
+type BusyError struct {
+	Kind BusyKind
+	// InFlight and Limit describe BusyKeyLimit.
+	InFlight int
+	Limit    int
+	// Depth and QueueLimit describe BusyQueue.
+	Depth      int
+	QueueLimit int
+}
+
+// Error is the short form, used in logs.
+func (e *BusyError) Error() string {
+	if e == nil {
+		return ErrBusy.Error()
+	}
+	switch e.Kind {
+	case BusyKeyLimit:
+		return "research key limit reached"
+	case BusyQueue:
+		return "research queue full"
+	default:
+		return ErrBusy.Error()
+	}
+}
+
+// Is keeps both checks working: errors.Is(err, ErrBusy) for the umbrella, and
+// errors.Is(err, ErrBusyKeyLimit) or ErrBusyQueue for the specific reason.
+func (e *BusyError) Is(target error) bool {
+	if target == ErrBusy {
+		return true
+	}
+	if e == nil {
+		return false
+	}
+	switch e.Kind {
+	case BusyKeyLimit:
+		return target == ErrBusyKeyLimit
+	case BusyQueue:
+		return target == ErrBusyQueue
+	}
+	return false
+}
+
+// Reason is the stable label for metrics and log lines.
+func (e *BusyError) Reason() string {
+	if e != nil && e.Kind == BusyKeyLimit {
+		return "key_limit"
+	}
+	return "queue_full"
+}
+
+// Message is what a customer reads: the limit, the numbers, and the remedy.
+func (e *BusyError) Message() string {
+	if e == nil {
+		return "research is busy; retry shortly"
+	}
+	switch e.Kind {
+	case BusyKeyLimit:
+		return fmt.Sprintf("this key already has %d research job(s) running (limit %d): wait for one to finish, or raise RESEARCH_MAX_JOBS_PER_KEY",
+			e.InFlight, e.Limit)
+	case BusyQueue:
+		return fmt.Sprintf("research backlog is full (%d waiting, limit %d): retry shortly",
+			e.Depth, e.QueueLimit)
+	default:
+		return "research is busy; retry shortly"
+	}
+}
+
+// RetryAfter is what the 429 advertises. A key limit clears when the caller's own job
+// finishes - minutes, not milliseconds - so the short promise belongs to the backlog.
+func (e *BusyError) RetryAfter() time.Duration {
+	if e != nil && e.Kind == BusyKeyLimit {
+		return 10 * time.Second
+	}
+	return 2 * time.Second
+}
 
 // ErrUnavailable means job state cannot be persisted (Redis down).
 var ErrUnavailable = errors.New("research store unavailable")

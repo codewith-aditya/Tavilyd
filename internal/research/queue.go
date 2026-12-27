@@ -165,7 +165,7 @@ func (q *ReplicaQueue) Push(ctx context.Context, id string) error {
 		return ErrUnavailable
 	}
 	if depth >= int64(q.limit) {
-		return ErrBusy
+		return &BusyError{Kind: BusyQueue, Depth: int(depth), QueueLimit: q.limit}
 	}
 	if err := q.rdb.RPush(ctx, q.listKey, id).Err(); err != nil {
 		return ErrUnavailable
@@ -353,7 +353,7 @@ func (q *memQueue) Push(_ context.Context, id string) error {
 	case q.ch <- id:
 		return nil
 	default:
-		return ErrBusy
+		return &BusyError{Kind: BusyQueue, Depth: len(q.ch), QueueLimit: q.limit}
 	}
 }
 

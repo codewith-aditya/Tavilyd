@@ -30,14 +30,17 @@ type Metrics struct {
 	// ConcurrencyLimited counts requests refused because the caller already had its
 	// allowed number of crawl/map requests running.
 	ConcurrencyLimited prometheus.Counter
-	CleanRemoved       *prometheus.CounterVec
-	CleanDuration      prometheus.Histogram
-	ProxyRequests      *prometheus.CounterVec
-	ProxyLatencyH      prometheus.Histogram
-	ProxyPoolSizeG     *prometheus.GaugeVec
-	FeedbackTotal      prometheus.Counter
-	EngineSuspended    *prometheus.GaugeVec
-	EnginesUsed        prometheus.Histogram
+	// ResearchRejected counts create refusals by reason, because "busy" hides two
+	// different situations: the caller has its own jobs running, or the backlog is full.
+	ResearchRejected *prometheus.CounterVec
+	CleanRemoved     *prometheus.CounterVec
+	CleanDuration    prometheus.Histogram
+	ProxyRequests    *prometheus.CounterVec
+	ProxyLatencyH    prometheus.Histogram
+	ProxyPoolSizeG   *prometheus.GaugeVec
+	FeedbackTotal    prometheus.Counter
+	EngineSuspended  *prometheus.GaugeVec
+	EnginesUsed      prometheus.Histogram
 }
 
 // RegisterCounterFunc exposes a value the process computes itself - an atomic
@@ -104,6 +107,10 @@ func NewMetrics() *Metrics {
 			Name: "tavilyd_concurrency_limited_total",
 			Help: "Requests rejected because the caller already had its crawl/map concurrency budget running.",
 		}),
+		ResearchRejected: f.NewCounterVec(prometheus.CounterOpts{
+			Name: "tavilyd_research_rejected_total",
+			Help: "Research create requests refused, by reason (key_limit or queue_full).",
+		}, []string{"reason"}),
 		CleanRemoved: f.NewCounterVec(prometheus.CounterOpts{
 			Name: "tavilyd_clean_removed_bytes_total", Help: "Bytes removed by the content cleanup layer, per rule.",
 		}, []string{"rule"}),

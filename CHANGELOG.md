@@ -4,6 +4,31 @@ All notable changes to this project. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow the
 tag this repository was cut from.
 
+## Unreleased
+
+### Fixed
+
+- **A permanent `429 research queue is full` after two requests.** The per-key counter
+  leaked in two places: the stored job carried no key (`Job.Key` is `json:"-"`, and the
+  Redis record was the struct itself), so a worker reloaded it with an empty owner and
+  counted the wrong entry; and cancelling a queued job removed the id without returning
+  its slot, which the SSE disconnect path did routinely. The stored record now keeps the
+  key behind a wrapper (the API body still has none), the worker no longer counts a job
+  `Create` already counted, and a queued cancel releases its slot.
+- **The two 429s are now distinguishable.** "Busy" covered both "your key has its jobs
+  running" and "the backlog is full", which sent callers to the wrong remedy. Each has
+  its own message with the actual numbers, its own `Retry-After` (10s vs 2s), an
+  `X-Research-Reason` header, and a `tavilyd_research_rejected_total{reason}` counter.
+  `errors.Is(err, research.ErrBusy)` still matches both.
+
+### Tests
+
+- Seven tests around the counter (store round-trip, worker load, queued and running
+  cancel, legacy records) and three around the refusal shape (both messages, both retry
+  hints, the 503 that is not a refusal). The counter tests fail on the previous tree and
+  pass now; the queue tests also reset their Redis namespace, because `Reclaim` scans by
+  prefix and a leftover key from an interrupted run used to break the suite.
+
 ## 1.1.0 — 2026-12-27
 
 Phase 1 and Phase 2 of the roadmap, in one release: managed API keys, invoice export, per-caller

@@ -422,6 +422,20 @@ if the heartbeat write fails the job is cancelled. Behind nginx, set
 `proxy_buffering off` and `proxy_read_timeout 600s` for `/research` or the proxy
 will buffer or cut the stream.
 
+### When a create is refused
+
+`POST /research` answers `429` for two different reasons, and they need different
+behaviour from the client, so the response says which one:
+
+| `X-Research-Reason` | Body | `Retry-After` | What to do |
+|---|---|---|---|
+| `key_limit` | `this key already has 2 research job(s) running (limit 2): wait for one to finish, or raise RESEARCH_MAX_JOBS_PER_KEY` | `10` | serialise: one research job at a time per key, or raise `RESEARCH_MAX_JOBS_PER_KEY` |
+| `queue_full` | `research backlog is full (16 waiting, limit 16): retry shortly` | `2` | the replica is behind: retry, or raise `RESEARCH_QUEUE` / `RESEARCH_WORKERS` |
+
+Both are counted in `tavilyd_research_rejected_total{reason="key_limit|queue_full"}`.
+A storage outage is not a rate limit: it stays `503`, carries no `Retry-After` and does
+not increment that counter.
+
 ### Queue durability
 
 The research backlog lives in Redis, not in the process

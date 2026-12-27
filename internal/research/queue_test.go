@@ -15,6 +15,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/redis/go-redis/v9"
 )
 
 func TestSanitizeReplicaID(t *testing.T) {
@@ -105,6 +107,34 @@ func TestQueueImplementations(t *testing.T) {
 
 // ---------------------------------------------------------------- Redis tests
 
+// resetResearchNamespace clears the research keys in the test database.
+//
+// Reclaim scans every `research:q:v1:*` key by design, so a queue left behind by an
+// interrupted run would be adopted by the next test and inflate its "moved" count.
+// The C1 test database is scratch by contract; the prefix keeps this from touching
+// anything else that happens to live in it.
+func resetResearchNamespace(t *testing.T, rdb *redis.Client) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var cursor uint64
+	for {
+		keys, next, err := rdb.Scan(ctx, cursor, "research:*", 100).Result()
+		if err != nil {
+			t.Fatalf("scan: %v", err)
+		}
+		if len(keys) > 0 {
+			if err := rdb.Del(ctx, keys...).Err(); err != nil {
+				t.Fatalf("del: %v", err)
+			}
+		}
+		cursor = next
+		if cursor == 0 {
+			return
+		}
+	}
+}
+
 // newQueue builds a queue with a unique id per test so runs cannot see each other.
 func newQueue(t *testing.T, id string, limit int) *ReplicaQueue {
 	t.Helper()
@@ -116,6 +146,7 @@ func newQueue(t *testing.T, id string, limit int) *ReplicaQueue {
 	if err != nil {
 		t.Fatalf("queue: %v", err)
 	}
+	resetResearchNamespace(t, q.rdb)
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()

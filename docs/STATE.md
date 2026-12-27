@@ -356,6 +356,17 @@ same time as without it.
   `FLUSHALL` on Redis (still `200` on `/usage`), and `DELETE /keys/{id}` flipped
   `revoked` in the table and the key started returning `401`.
 
+## Research refusals
+
+- Two refusals share the 429 but not the meaning: `key_limit` (this credential has its
+  jobs running) and `queue_full` (the backlog is full). They are different types
+  (`research.BusyError` with a `Kind`), different messages, different `Retry-After`
+  (10s vs 2s), and they set `X-Research-Reason`.
+- `tavilyd_research_rejected_total{reason}` counts them separately, which is how an
+  operator tells a noisy customer from an undersized queue.
+- `errors.Is(err, research.ErrBusy)` still matches both, so older callers keep working.
+- A storage outage is a 503 and must not be counted as a refusal.
+
 ## Research queue
 
 - The backlog is Redis, not a channel: `research:q:v1:<replica>` (waiting ids),

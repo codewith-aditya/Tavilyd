@@ -108,9 +108,10 @@ func (m *Manager) Create(ctx context.Context, job *Job) (<-chan Event, func(), e
 		return nil, nil, ErrUnavailable
 	}
 	m.mu.Lock()
-	if m.counts[job.Key] >= m.cfg.ResearchMaxJobsPerKey {
+	if inFlight := m.counts[job.Key]; inFlight >= m.cfg.ResearchMaxJobsPerKey {
+		limit := m.cfg.ResearchMaxJobsPerKey
 		m.mu.Unlock()
-		return nil, nil, ErrBusy
+		return nil, nil, &BusyError{Kind: BusyKeyLimit, InFlight: inFlight, Limit: limit}
 	}
 	m.counts[job.Key]++
 	job.Status = StatusPending
@@ -149,8 +150,14 @@ func (m *Manager) Create(ctx context.Context, job *Job) (<-chan Event, func(), e
 		m.counts[job.Key]--
 		delete(m.jobs, job.ID)
 		m.mu.Unlock()
+		// The queue already returns a typed BusyError with its depth; passing it
+		// through keeps "backlog full" distinguishable from "your key is limited".
+		var busy *BusyError
+		if errors.As(err, &busy) {
+			return nil, nil, busy
+		}
 		if errors.Is(err, ErrBusy) {
-			return nil, nil, ErrBusy
+			return nil, nil, &BusyError{Kind: BusyQueue}
 		}
 		return nil, nil, ErrUnavailable
 	}
@@ -454,7 +461,11 @@ func JobErrorText(err error) string {
 	case errors.Is(err, ErrUnavailable):
 		return "research storage unavailable"
 	case errors.Is(err, ErrBusy):
-		return "research queue is full"
+		var busy *BusyError
+		if errors.As(err, &busy) {
+			return busy.Message()
+		}
+		return "research is busy; retry shortly"
 	default:
 		return fmt.Sprintf("%v", err)
 	}

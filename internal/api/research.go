@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -73,7 +74,36 @@ func (r *ResearchRequest) validate() error {
 	return nil
 }
 
+// writeResearchCreateError answers a failed create.
+//
+// A 429 has to say which limit was hit: "you already have two jobs running" and "the
+// backlog is full" call for different behaviour from the client, and the old single
+// message sent both to the same remedy. The reason also goes out as a header and into
+// a metric, so an operator can tell a noisy customer from an undersized queue without
+// reading the code.
+func (s *Server) writeResearchCreateError(w http.ResponseWriter, r *http.Request, err error) {
+	var busy *research.BusyError
+	if errors.As(err, &busy) {
+		if s.metrics != nil {
+			s.metrics.ResearchRejected.WithLabelValues(busy.Reason()).Inc()
+		}
+		seconds := int64(busy.RetryAfter() / time.Second)
+		if seconds < 1 {
+			seconds = 1
+		}
+		w.Header().Set("Retry-After", strconv.FormatInt(seconds, 10))
+		w.Header().Set(researchReasonHeader, busy.Reason())
+		writeError(w, r, Errorf(http.StatusTooManyRequests, "%s", busy.Message()))
+		return
+	}
+	// Anything else is ours, not the caller's: the store being unreachable is a 503.
+	writeError(w, r, Errorf(http.StatusServiceUnavailable, "%s", research.JobErrorText(err)))
+}
+
 // HandleResearchCreate implements POST /research.
+// researchReasonHeader names which limit a create was refused by.
+const researchReasonHeader = "X-Research-Reason"
+
 func (s *Server) HandleResearchCreate(w http.ResponseWriter, r *http.Request) {
 	if s.research == nil {
 		writeError(w, r, Errorf(http.StatusServiceUnavailable, "research is not configured"))
@@ -133,11 +163,7 @@ func (s *Server) HandleResearchCreate(w http.ResponseWriter, r *http.Request) {
 	_ = ctx
 	ch, unsub, err := s.research.Create(r.Context(), job)
 	if err != nil {
-		status := http.StatusServiceUnavailable
-		if errors.Is(err, research.ErrBusy) {
-			status = http.StatusTooManyRequests
-		}
-		writeError(w, r, Errorf(status, "%s", research.JobErrorText(err)))
+		s.writeResearchCreateError(w, r, err)
 		return
 	}
 	credits := 4
