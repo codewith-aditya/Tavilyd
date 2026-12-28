@@ -59,15 +59,17 @@ and every retrieval is a line item. `tavilyd` is the same contract, run by you:
 result, cross-encoder reranking with a BM25 fallback when the GPU is unhappy, floor + lazy backfill so results are
 never padded with junk.</td></tr>
 <tr><td><strong>Extraction that survives</strong></td><td>Two-tier fetch (HTTP → headless Chromium), readability
-cleanup, markdown/text output, 24 h page cache, SSRF guard with a pinned-IP dialer and per-redirect re-validation.</td></tr>
+cleanup, markdown/text output, <code>format=json</code> with a caller-supplied JSON Schema, 24 h page cache, SSRF guard
+with a pinned-IP dialer and per-redirect re-validation.</td></tr>
 <tr><td><strong>Map &amp; crawl</strong></td><td>Concurrent BFS, conservative robots.txt merge, sitemap + sitemap-index
 seeding, LLM URL scoring with a keyword fallback, per-caller concurrency cap.</td></tr>
 <tr><td><strong>Research agent</strong></td><td>Plan → search → read → reflect → write with SSE streaming, Redis-backed
 results, a durable per-replica job queue and crash recovery (a sibling replica adopts a dead one's work).</td></tr>
 <tr><td><strong>Billing surface</strong></td><td>Per-key usage counters, `?period=month|YYYY-MM`, CSV invoice export with
 a range and a total row, monthly quota, `402` before work is done.</td></tr>
-<tr><td><strong>Keys as data</strong></td><td>`POST/GET/DELETE /keys`, plaintext once, fingerprint ids, revocation that
-propagates in `KEY_CACHE_TTL`, and a choice of Redis or <strong>Postgres</strong> as the system of record.</td></tr>
+<tr><td><strong>Keys as data</strong></td><td>`POST/GET/DELETE /keys`, plaintext once, fingerprint ids, per-key
+`rate_limit_rps`/`rate_limit_burst`, revocation that propagates in `KEY_CACHE_TTL`, and a choice of Redis or
+<strong>Postgres</strong> as the system of record.</td></tr>
 <tr><td><strong>Operations</strong></td><td>`/health` with core vs optional dependencies, Prometheus metrics, OTLP
 tracing, pprof on an internal port, graceful SIGTERM drain, multi-replica behind nginx (`--scale api=3`).</td></tr>
 <tr><td><strong>MCP server</strong></td><td>`cmd/mcp`: stdio and `-http :8090`, exposing search/extract/map/crawl/research

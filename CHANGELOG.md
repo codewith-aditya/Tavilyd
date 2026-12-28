@@ -4,6 +4,46 @@ All notable changes to this project. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow the
 tag this repository was cut from.
 
+## Unreleased
+
+The three P0 roadmap items, plus two follow-ups found while testing them against
+a live model.
+
+### Added
+
+- **Per-key rate limits.** `POST /keys` accepts `rate_limit_rps` (0.1-1000) and
+  `rate_limit_burst` (1-10000); both are stored with the record in Redis and
+  Postgres, echoed by `GET /keys`, and enforced per key instead of per process.
+  Zero inherits the service-wide `RATE_LIMIT_*` values. A refused request is the
+  usual `429` with `Retry-After`, counted in
+  `tavilyd_per_key_rate_limited_total`.
+- **Structured extraction.** `POST /extract` with `format: "json"` and a
+  `json_schema` returns one object per URL in `results[].json`. The model fills
+  arbitrary schemas when `LLM_BASE_URL`/`LLM_API_KEY` are set; otherwise a
+  deterministic field table (title, description, author, published date,
+  language, site name, word count, links, summary) keeps the feature working
+  offline. `X-Extract-Mode` says which path ran.
+- **Semantic Exa facade.** `POST /exa/search` with `type: neural|auto|deep`
+  blends an embedding score into the ranking and reports `semantic_score` and
+  `resolvedSearchType`; every result carries `score`. `POST /exa/findSimilar`
+  returns neighbours from pages indexed by `/extract` and `/exa/contents`, or a
+  `404` - it never invents them. `EMBEDDINGS_URL` selects an OpenAI-compatible
+  embedder; the default hashes tokens locally so the layer works without a
+  model, and the package comment states that limitation.
+
+### Changed
+
+- Answers are grounded in the source title, URL and a 1,200-character excerpt
+  (six sources) and asked to cite `[n]`. The previous prompt sent only URLs and
+  800 characters, which made the model refuse questions the result set covered.
+
+### Notes
+
+- The semantic index is in-process and per replica; a pgvector-backed `Store` is
+  the documented next step, not part of this change.
+- `GET /usage` still reports the service-wide `rate_limit` values; per-key
+  reporting is a response-shape change and belongs with the billing work.
+
 ## 1.1.1 — 2026-12-27
 
 A correctness release for research. Two counter leaks turned the per-key limit

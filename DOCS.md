@@ -371,7 +371,7 @@ Key fields:
 | `topic` | `general`, `news`, `finance` |
 | `time_range` | `day|week|month|year`, `d|w|m|y` |
 | `include_domains` / `exclude_domains` | up to 300 / 150 |
-| `include_answer` | bool or `basic`/`advanced`; answer generated once per cached query, `LLM_ANSWER_TIMEOUT` cap, `null` + `X-Answer-Status: unavailable` when unavailable |
+| `include_answer` | bool or `basic`/`advanced`; grounded in the source titles, URLs and 1,200-character excerpts, cites sources as `[n]`, generated once per cached query under `LLM_ANSWER_TIMEOUT`, `null` + `X-Answer-Status: unavailable` when unavailable |
 | `include_raw_content` | bool or `markdown`/`text` |
 | `include_images` | supported; per-result `<img>` URLs plus top-level image results |
 | `chunks_per_source` | 1–3, default 3 |
@@ -427,9 +427,10 @@ curl -sS -X POST http://localhost:8080/exa/findSimilar \r
 
 - `numResults` is clamped to the local maximum of 20; no pagination.
 - `type: neural|auto|deep` also ranks by embedding similarity: candidates get a
-  `semantic_score`, the response reports `resolvedSearchType` (`neural` or
-  `keyword`) and `SEMANTIC_WEIGHT` decides how much of the blended score comes
-  from embeddings. `lite`/`fast` stay keyword-only. See
+  `semantic_score`, every result carries the blended `score` (0..1) the order is
+  built from, the response reports `resolvedSearchType` (`neural` or `keyword`)
+  and `SEMANTIC_WEIGHT` decides how much of the blended score comes from
+  embeddings. `lite`/`fast` stay keyword-only. See
   [docs/semantic-layer.md](docs/semantic-layer.md).
 - `POST /exa/findSimilar` takes `{"url"}` or `{"query"}` plus optional
   `numResults` (1-25, default 10) and returns neighbours from pages this replica

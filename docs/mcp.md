@@ -29,8 +29,10 @@ apply unchanged.
 Search accepts the usual `search_depth`, `max_results`, `topic`, `time_range`,
 `include_domains`, `exclude_domains`, `include_answer`. Extract accepts
 `query`, `chunks_per_source`, `extract_depth`, `format`, `include_images`,
-`include_favicon`. Research returns the API's `request_id`; poll
-`GET /research/{id}` for the result.
+`include_favicon`, and - when `format` is `json` - `json_schema` plus an optional
+`extract_prompt`; the response carries one object per URL and an
+`X-Extract-Mode: llm|deterministic` header. Research returns the API's
+`request_id`; poll `GET /research/{id}` for the result.
 
 ## Build and run
 
