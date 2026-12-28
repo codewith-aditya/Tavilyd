@@ -1130,16 +1130,24 @@ func (s *Server) generateAnswer(ctx context.Context, query string, results []Sea
 	}
 	var b strings.Builder
 	for i, r := range results {
-		if i >= 5 {
+		if i >= 6 {
 			break
 		}
-		fmt.Fprintf(&b, "[%d] %s\n%s\n\n", i+1, r.URL, truncateAtParagraph(r.Content, 800))
+		// The title is evidence: "Dennis Ritchie - Wikipedia" answers a question the
+		// snippet may never phrase, and dropping it made the model refuse questions
+		// the result set clearly covered. 1200 characters keeps the sentence that
+		// carries the fact; 800 cut it off mid-paragraph.
+		title := strings.TrimSpace(r.Title)
+		if title == "" {
+			title = r.URL
+		}
+		fmt.Fprintf(&b, "[%d] %s — %s\n%s\n\n", i+1, title, r.URL, truncateAtParagraph(r.Content, 1200))
 	}
-	msgs := []llm.Message{{Role: "user", Content: "Answer the question in 2-4 sentences using ONLY these sources. If they do not contain the answer, say so.\n\nQuestion: " + query + "\n\nSources:\n" + b.String()}}
+	msgs := []llm.Message{{Role: "user", Content: "Answer the question in 2-4 sentences from the sources below. Use the title, URL and snippet together as evidence: a source whose title names the entity is evidence even when the snippet does not repeat the exact words. Cite sources as [n]. If the sources genuinely do not support an answer, say so in one sentence instead of guessing.\n\nQuestion: " + query + "\n\nSources:\n" + b.String()}}
 	cctx, cancel := context.WithTimeout(ctx, s.cfg.LLMAnswerTimeout)
 	defer cancel()
 	noThink := false
-	ans, tokens, err := s.llm.Chat(cctx, msgs, llm.Options{Thinking: &noThink, Temperature: 0.2, MaxTokens: 300})
+	ans, tokens, err := s.llm.Chat(cctx, msgs, llm.Options{Thinking: &noThink, Temperature: 0.2, MaxTokens: 350})
 	if err != nil || strings.TrimSpace(ans) == "" {
 		return "", 0, false
 	}
