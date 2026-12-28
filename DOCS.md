@@ -12,6 +12,7 @@ reference; deeper detail lives in the linked files.
 | [MCP server](docs/mcp.md) | stdio + HTTP MCP tools, 5 tools, Claude Code setup, working GIF, security |
 | [MCP architecture](docs/mcp-architecture.md) | adapter topology, JSON-RPC lifecycle, tool map, failure modes |
 | [Search architecture](docs/search-architecture.md) | discovery, extraction, reranking, floors and budgets |
+| [Semantic layer](docs/semantic-layer.md) | embedders, the local index, hybrid scoring and `findSimilar` |
 | [GPU architecture](docs/tavilyd-gpu-architecture.md) | GPU reranker sidecar, CDI, FP16, VRAM, fallback |
 | [CPU architecture](docs/tavilyd-cpu-architecture.md) | CPU-only override, TEI batch limits, sizing |
 | [docs/STATE.md](docs/STATE.md) | live deployment snapshot: every env var with defaults, current production config, known traps, ordered backlog |

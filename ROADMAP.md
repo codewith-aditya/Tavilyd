@@ -7,6 +7,18 @@ small change on top of the current design.
 Ordering principle: **money and isolation first, availability second, compliance
 last.** A compliance paper over a system that cannot revoke a key is worth nothing.
 
+## Delivered since 1.1.1
+
+These came from operating the deployment rather than from the phases below:
+
+- per-key rate limits at creation (`rate_limit_rps`, `rate_limit_burst`),
+- structured extraction (`format: json` plus a caller-supplied schema),
+- the semantic Exa layer (embedding blend, `semantic_score`, `/exa/findSimilar`).
+
+The unchecked Phase 3 and Phase 4 items are still the next steps: SLOs and
+dashboards, runbooks, a secret store, an append-only audit log, then Postgres for
+audit and a regional failover.
+
 ## Phase 1 — keys and billing
 
 Keys currently live in `API_KEY`, so onboarding a customer means editing an env

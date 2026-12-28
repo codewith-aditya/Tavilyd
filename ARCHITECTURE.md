@@ -162,6 +162,19 @@ cancels the job, so a dead peer cannot pin a worker.
 | `GET /health` `/livez` `/readyz` | core/optional dependency model |
 | `GET /metrics` | internal Prometheus listener only |
 
+## Structured extraction
+
+`POST /extract` with `format: "json"` and a `json_schema` returns one object per
+URL in `results[].json`. Two paths share the same validation: the model (when
+`LLM_BASE_URL`/`LLM_API_KEY` are set and `EXTRACT_LLM` is on) fills arbitrary
+schemas, and a deterministic field table (title, description, author, published
+date, language, site name, word count, links, summary) keeps the feature working
+without a model. `X-Extract-Mode` reports `llm` or `deterministic`; every schema
+property is present with `null` for unknown values, and unsupported keywords
+(`$ref`, `oneOf`, union types, more than one nesting level, >32 properties or
+8 KiB) are a `400` naming the keyword. A failed URL keeps its entry in
+`failed_results[]` and never gets a partial object.
+
 ## Exa facade
 
 `/exa/search` and `/exa/contents` are compatibility adapters, not a second
@@ -185,6 +198,18 @@ search engine. They accept Exa's names (`query`, `numResults`, `type`,
 The facade gets `RequestDeadline + 2s` (8s) because per-result image extraction
 is kept on; Tavily endpoints retain the 6 s hard budget. Failures in
 `/exa/contents` are listed under `statuses[]` rather than failing the response.
+
+The facade is also where the semantic layer lives (`internal/embed`,
+`internal/vector`). `type: neural|auto|deep` embeds the query and each candidate
+(title plus snippet), blends cosine similarity with the lexical/rerank score
+(`SEMANTIC_WEIGHT`, default 0.35) and reports `semantic_score` per result and
+`resolvedSearchType` at the top level; every result also carries the blended
+`score`. `POST /exa/findSimilar` answers from pages indexed by `/extract` and
+`/exa/contents` and returns `404` for a URL it has never fetched. The store is
+in-process and TTL-bounded (`SEMANTIC_INDEX_TTL`, `SEMANTIC_MAX_DOCS`), so each
+replica has its own index; `vector.Store` is the seam for a pgvector backend
+later. `EMBEDDINGS_URL` switches the embedder from the offline hash
+implementation to any OpenAI-compatible endpoint.
 
 ## Concurrency and budgets
 
@@ -294,7 +319,10 @@ duplicates are collapsed in-process with `singleflight` before the handler runs.
   from the request context that `APIKeyContextMiddleware` populates. An
   unverified `Authorization` header falls back to one bucket per peer address, so
   inventing keys cannot mint quota or grow the bucket map; pruning runs on a
-  schedule instead of on every call. `429` with `Retry-After`.
+  schedule instead of on every call. `429` with `Retry-After`. A managed key can
+  carry its own `rate_limit_rps`/`rate_limit_burst`; the override is enforced
+  even when the service-wide limit is set to 0, and each key's bucket is
+  independent of every other key's.
 - **Research access**: `GET /research/{id}` authenticates before anything else and
   compares the job's owner with the caller's identity, answering `404` rather than
   `403` so an id is not confirmed to exist. Jobs written before identities were
