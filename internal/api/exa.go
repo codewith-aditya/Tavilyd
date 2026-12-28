@@ -56,8 +56,9 @@ type exaSearchResult struct {
 	// SemanticScore is the cosine similarity between the query and this result,
 	// present only when the embedding blend actually ran.
 	SemanticScore float64 `json:"semantic_score,omitempty"`
-	// blend is the score the response is ordered by. It is internal: Exa's
-	// envelope has no slot for it, and score is not part of our contract.
+	// Score is the value the response is ordered by, on Exa's 0..1 scale.
+	Score float64 `json:"score"`
+	// blend carries Score during ranking before the slice is sorted.
 	blend float64
 }
 
@@ -319,6 +320,7 @@ func (s *Server) HandleExaSearch(w http.ResponseWriter, r *http.Request) {
 			item.SemanticScore = round4(semanticScores[i])
 			item.blend = blendScore(res.Score, semanticScores[i], semanticWeight)
 		}
+		item.Score = round4(item.blend)
 		if res.PublishedDate != nil {
 			item.PublishedDate = *res.PublishedDate
 		}
