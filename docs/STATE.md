@@ -36,6 +36,14 @@ auto→basic, deep→advanced; `numResults` capped at 20) and returns Exa's enve
 `costDollars.total=0`, and use an 8 s deadline (Tavily keeps 6 s) so per-result
 image extraction can finish.
 
+Semantic layer (P0): pages fetched by `/extract` or `/exa/contents` are embedded
+(hash embedder unless `EMBEDDINGS_URL` is set) into a per-replica in-memory
+index; `type`: neural|auto|deep blends cosine against the lexical score with
+`SEMANTIC_WEIGHT` and reports `resolvedSearchType`; `/exa/findSimilar` returns
+neighbours of an indexed URL or query and answers 404 for a URL that was never
+fetched. `/search` ranking is unchanged. The index is process-local: a sibling
+replica has its own. See docs/semantic-layer.md.
+
 Data flow for `/search`: auth → rate limit → cache (LRU/Redis, single-flight) →
 SearXNG discovery (direct, fallback proxy instance) → hedged tier-1 extraction
 (HTTP+uTLS; failed pages fall back to their snippet) → chunk + rerank (TEI, or
@@ -84,6 +92,9 @@ startup. Defaults from `internal/config/config.go` plus compose-only vars.
 | `CLEAN_LINK_DENSITY` | `0.5` |
 | `CLEAN_MAX_TOKEN_CHARS` | `2000` |
 | `CLEAN_MIN_ALPHA` | `0.4` |
+| `EMBEDDINGS_API_KEY` | `""` (bearer for `EMBEDDINGS_URL`) |
+| `EMBEDDINGS_MODEL` | `"text-embedding-3-small"` |
+| `EMBEDDINGS_URL` | `""` (empty = offline hash embedder) |
 | `EXTRACT_CACHE_TTL` | `24*h` |
 | `EXTRACT_LLM` | `true` (model shapes /extract format=json when LLM_BASE_URL and LLM_API_KEY are set) |
 | `EXTRACT_LLM_TIMEOUT` | `20*s` (one model call, within [1s,60s]) |
@@ -180,6 +191,10 @@ startup. Defaults from `internal/config/config.go` plus compose-only vars.
 | `SEARXNG_PROXY_URL` | `""` |
 | `SEARXNG_TIMEOUT` | `2500*ms` |
 | `SEARXNG_URL` | `"http://searxng:8080"` |
+| `SEMANTIC_ENABLED` | `true` |
+| `SEMANTIC_INDEX_TTL` | `24*h` |
+| `SEMANTIC_MAX_DOCS` | `5000` |
+| `SEMANTIC_WEIGHT` | `0.35` |
 | `SERVICE_NAME` | `"tavilyd"` |
 | `SNIPPET_FALLBACK` | `true` |
 | `SNIPPET_MAX_CHARS` | `1500` |

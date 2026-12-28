@@ -21,6 +21,7 @@ import (
 
 	"github.com/astralabs/tavilyd/internal/cache"
 	"github.com/astralabs/tavilyd/internal/config"
+	"github.com/astralabs/tavilyd/internal/embed"
 	"github.com/astralabs/tavilyd/internal/extract"
 	"github.com/astralabs/tavilyd/internal/llm"
 	"github.com/astralabs/tavilyd/internal/observability"
@@ -31,6 +32,7 @@ import (
 	"github.com/astralabs/tavilyd/internal/security"
 	"github.com/astralabs/tavilyd/internal/snippet"
 	"github.com/astralabs/tavilyd/internal/usage"
+	"github.com/astralabs/tavilyd/internal/vector"
 )
 
 // ResearchManager is the research job surface used by the API (implemented by
@@ -72,9 +74,13 @@ type Server struct {
 	structured    StructuredExtractor
 	scorer        *rerank.Scorer
 	chunker       *rerank.Chunker
-	auth          *security.Authenticator
-	adminAuth     *security.Authenticator
-	keyStore      *security.KeyStore
+	// semantic is the Exa facade's semantic layer; nil when SEMANTIC_ENABLED is
+	// off, in which case /exa/search stays purely lexical and /exa/findSimilar
+	// answers 503 instead of pretending.
+	semantic  *semanticIndex
+	auth      *security.Authenticator
+	adminAuth *security.Authenticator
+	keyStore  *security.KeyStore
 	// concurrency caps simultaneous /crawl and /map work per caller.
 	concurrency     *security.Concurrency
 	limiter         security.Limiter
@@ -103,9 +109,15 @@ type Deps struct {
 	Extractor     *extract.Extractor
 	// Structured is the /extract format=json path. Nil keeps the deterministic
 	// field table, which needs no model and is a complete answer.
-	Structured  StructuredExtractor
-	Scorer      *rerank.Scorer
-	Chunker     *rerank.Chunker
+	Structured StructuredExtractor
+	Scorer     *rerank.Scorer
+	Chunker    *rerank.Chunker
+	// Embedder and Vectors feed the Exa facade's semantic layer. Both are
+	// optional: NewServer falls back to the offline hash embedder and an
+	// in-process store, so the layer works without configuration and without a
+	// network.
+	Embedder    embed.Embedder
+	Vectors     vector.Store
 	Auth        *security.Authenticator
 	AdminAuth   *security.Authenticator
 	KeyStore    *security.KeyStore
@@ -132,6 +144,23 @@ func NewServer(d Deps) *Server {
 	if d.LLM != nil && d.Config != nil {
 		srv.llmProbe = newLLMHealth(d.LLM.Probe, d.Config.LLMHealthTimeout, 30*time.Second)
 		srv.llmProbe.Start(context.Background())
+	}
+	// The semantic layer is on by default and has to work with no configuration:
+	// the hash embedder and the in-memory store are the offline fallback, not a
+	// test fixture.
+	if d.Config != nil && d.Config.SemanticEnabled {
+		emb := d.Embedder
+		if emb == nil {
+			emb = embed.NewHashEmbedder()
+		}
+		store := d.Vectors
+		if store == nil {
+			store = vector.NewMemoryStore(vector.Config{
+				MaxDocs: d.Config.SemanticMaxDocs,
+				TTL:     d.Config.SemanticIndexTTL,
+			})
+		}
+		srv.semantic = newSemanticIndex(d.Config, emb, store, d.Log)
 	}
 	return srv
 }
@@ -1254,6 +1283,9 @@ func (s *Server) HandleExtract(w http.ResponseWriter, r *http.Request) {
 				errs[i] = ferr
 				return nil
 			}
+			// Best effort and never fatal: /exa/findSimilar can only answer for
+			// pages this replica has seen, and /extract is where they arrive.
+			s.indexPage(gctx, u, art)
 			content := strings.TrimSpace(art.Markdown)
 			if v.Format == "text" {
 				content = strings.TrimSpace(art.Text)

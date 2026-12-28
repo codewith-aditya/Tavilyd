@@ -9,6 +9,7 @@ func (s *Server) Router() http.Handler {
 	mux.HandleFunc("POST /extract", s.HandleExtract)
 	mux.HandleFunc("POST /exa/search", s.HandleExaSearch)
 	mux.HandleFunc("POST /exa/contents", s.HandleExaContents)
+	mux.HandleFunc("POST /exa/findSimilar", s.HandleExaFindSimilar)
 	mux.HandleFunc("GET /health", s.HandleHealth)
 	mux.HandleFunc("GET /livez", s.HandleLivez)
 	mux.HandleFunc("GET /readyz", s.HandleReadyz)

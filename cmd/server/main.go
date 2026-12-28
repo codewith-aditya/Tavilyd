@@ -28,6 +28,7 @@ import (
 	"github.com/astralabs/tavilyd/internal/api"
 	"github.com/astralabs/tavilyd/internal/cache"
 	"github.com/astralabs/tavilyd/internal/config"
+	"github.com/astralabs/tavilyd/internal/embed"
 	"github.com/astralabs/tavilyd/internal/extract"
 	"github.com/astralabs/tavilyd/internal/llm"
 	"github.com/astralabs/tavilyd/internal/observability"
@@ -37,6 +38,7 @@ import (
 	"github.com/astralabs/tavilyd/internal/search"
 	"github.com/astralabs/tavilyd/internal/security"
 	"github.com/astralabs/tavilyd/internal/usage"
+	"github.com/astralabs/tavilyd/internal/vector"
 )
 
 // buildVersion is overridden at build time via -ldflags.
@@ -195,6 +197,19 @@ func run() error {
 		CharsPerToken: cfg.CharsPerToken, Margin: cfg.TokenSafetyMargin,
 	})
 
+	// The Exa facade's semantic layer is built once per process: one embedder,
+	// one index. The index is per replica by design for P0 - see
+	// docs/semantic-layer.md - so a sibling that has not fetched a URL answers
+	// "not indexed yet" rather than pretending.
+	var (
+		embedder embed.Embedder
+		vectors  vector.Store
+	)
+	if cfg.SemanticEnabled {
+		embedder = semanticEmbedder(cfg, log)
+		vectors = vector.NewMemoryStore(vector.Config{MaxDocs: cfg.SemanticMaxDocs, TTL: cfg.SemanticIndexTTL})
+	}
+
 	var (
 		llmClient   *llm.Client
 		researchMgr *research.Manager
@@ -257,6 +272,7 @@ func run() error {
 			Timeout: cfg.ExtractLLMTimeout, Logger: log,
 		}),
 		Extractor: extractor, Scorer: scorer, Chunker: chunker,
+		Embedder: embedder, Vectors: vectors,
 		Auth:        security.NewAuthenticator(cfg.APIKeys),
 		AdminAuth:   adminAuth,
 		KeyStore:    keyStore,
@@ -513,6 +529,23 @@ func buildProxyEngine(cfg *config.Config, log *slog.Logger, m *observability.Met
 	eng := proxy.NewEngine(cfg.ProxyMode, cfg.ProxyPolicy, pool, rules, cfg.ProxyHostMemoryTTL, m)
 	eng.SetMaxConns(cfg.ProxyMaxConnsPerProxy)
 	return eng, pool, nil
+}
+
+// semanticEmbedder picks the embeddings backend for the Exa facade's semantic
+// layer: an OpenAI-compatible endpoint when one is configured, otherwise the
+// offline hash embedder. The fallback is announced loudly, because it ranks by
+// word overlap and that is not the same thing as meaning.
+func semanticEmbedder(cfg *config.Config, log *slog.Logger) embed.Embedder {
+	if cfg.EmbeddingsURL == "" {
+		log.Warn("semantic layer enabled with the offline hash embedder: ranking is lexical, set EMBEDDINGS_URL for real embeddings",
+			"embedder", "hash-256", "model", cfg.EmbeddingsModel, "weight", cfg.SemanticWeight)
+		return embed.NewHashEmbedder()
+	}
+	log.Info("semantic layer enabled",
+		"embedder", "http", "url", cfg.EmbeddingsURL, "model", cfg.EmbeddingsModel,
+		"api_key_set", cfg.EmbeddingsAPIKey != "", "weight", cfg.SemanticWeight,
+		"index_ttl", cfg.SemanticIndexTTL.String(), "max_docs", cfg.SemanticMaxDocs)
+	return embed.NewHTTPEmbedder(cfg.EmbeddingsURL, cfg.EmbeddingsModel, cfg.EmbeddingsAPIKey)
 }
 
 // internalClient builds the shared outbound client for trusted services on the

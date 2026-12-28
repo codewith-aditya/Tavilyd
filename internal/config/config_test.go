@@ -196,3 +196,84 @@ func TestRedactedHidesKeys(t *testing.T) {
 		t.Fatalf("redis password leaked: %s", s)
 	}
 }
+
+func TestSemanticSettings(t *testing.T) {
+	cfg, err := LoadFrom(envMap(map[string]string{}))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !cfg.SemanticEnabled {
+		t.Fatal("SEMANTIC_ENABLED must default to true: the semantic layer has an offline fallback")
+	}
+	if cfg.EmbeddingsURL != "" {
+		t.Fatalf("EMBEDDINGS_URL default = %q, want empty (hash embedder)", cfg.EmbeddingsURL)
+	}
+	if cfg.EmbeddingsModel != "text-embedding-3-small" {
+		t.Fatalf("EMBEDDINGS_MODEL default = %q", cfg.EmbeddingsModel)
+	}
+	if cfg.SemanticWeight != 0.35 || cfg.SemanticIndexTTL != 24*time.Hour || cfg.SemanticMaxDocs != 5000 {
+		t.Fatalf("semantic defaults = weight %v, ttl %s, max %d",
+			cfg.SemanticWeight, cfg.SemanticIndexTTL, cfg.SemanticMaxDocs)
+	}
+
+	cfg, err = LoadFrom(envMap(map[string]string{
+		"SEMANTIC_ENABLED":   "false",
+		"EMBEDDINGS_URL":     "https://embeddings.internal",
+		"EMBEDDINGS_MODEL":   "bge-m3",
+		"EMBEDDINGS_API_KEY": "sk-secret",
+		"SEMANTIC_WEIGHT":    "0.6",
+		"SEMANTIC_INDEX_TTL": "90m",
+		"SEMANTIC_MAX_DOCS":  "25",
+	}))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cfg.SemanticEnabled {
+		t.Fatal("SEMANTIC_ENABLED override ignored")
+	}
+	if cfg.EmbeddingsURL != "https://embeddings.internal" || cfg.EmbeddingsModel != "bge-m3" {
+		t.Fatalf("embeddings override = %q / %q", cfg.EmbeddingsURL, cfg.EmbeddingsModel)
+	}
+	if cfg.SemanticWeight != 0.6 || cfg.SemanticIndexTTL != 90*time.Minute || cfg.SemanticMaxDocs != 25 {
+		t.Fatalf("semantic overrides = weight %v, ttl %s, max %d",
+			cfg.SemanticWeight, cfg.SemanticIndexTTL, cfg.SemanticMaxDocs)
+	}
+	// The key is usable but must never be printed by Redacted.
+	red := cfg.Redacted()
+	for k, v := range red {
+		if s, ok := v.(string); ok && strings.Contains(s, "sk-secret") {
+			t.Fatalf("redacted config leaked the embeddings key in %q", k)
+		}
+	}
+	if auth, _ := red["embeddings_auth"].(bool); !auth {
+		t.Fatal("redacted config should report that an embeddings key is set")
+	}
+
+	// A token smuggled into the endpoint URL must not reach the log line either.
+	cfg, err = LoadFrom(envMap(map[string]string{"EMBEDDINGS_URL": "https://user:s3cr3ttoken@embeddings.internal"}))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if endpoint, _ := cfg.Redacted()["embeddings"].(string); strings.Contains(endpoint, "s3cr3ttoken") {
+		t.Fatalf("embeddings url credentials leaked: %s", endpoint)
+	}
+}
+
+func TestSemanticSettingsRejectInvalidValues(t *testing.T) {
+	cases := map[string]map[string]string{
+		"weight too high":   {"SEMANTIC_WEIGHT": "1.5"},
+		"negative weight":   {"SEMANTIC_WEIGHT": "-0.1"},
+		"zero ttl":          {"SEMANTIC_INDEX_TTL": "0s"},
+		"ttl too long":      {"SEMANTIC_INDEX_TTL": "744h"},
+		"zero docs":         {"SEMANTIC_MAX_DOCS": "0"},
+		"docs too high":     {"SEMANTIC_MAX_DOCS": "1000001"},
+		"bad embeddings":    {"EMBEDDINGS_URL": "embeddings.internal"},
+		"bad scheme":        {"EMBEDDINGS_URL": "ftp://embeddings.internal"},
+		"bad semantic bool": {"SEMANTIC_ENABLED": "maybe"},
+	}
+	for name, env := range cases {
+		if _, err := LoadFrom(envMap(env)); err == nil {
+			t.Errorf("%s: expected an error for %v", name, env)
+		}
+	}
+}

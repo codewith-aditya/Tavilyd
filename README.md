@@ -122,7 +122,7 @@ client.search("kubernetes readiness probe", max_results=5)
 | `POST /map` | URL discovery: robots, sitemaps, BFS, optional LLM instructions |
 | `POST /crawl` | Bounded BFS with extraction |
 | `POST /research` + `GET /research/{id}` | Agent loop, SSE stream or polling |
-| `POST /exa/search`, `POST /exa/contents` | Exa-compatible facade (same engine) |
+| `POST /exa/search`, `/exa/contents`, `/exa/findSimilar` | Exa-compatible facade: `type: neural/auto/deep` blends a real embedding score, `findSimilar` searches the local semantic index |
 | `GET /usage` | Per-key counters, `?period=`, `?format=csv&from=&to=` |
 | `POST /keys`, `GET /keys`, `DELETE /keys/{id}` | Managed keys (`ADMIN_KEY`, opt-in) |
 | `POST /feedback` | Retrieval feedback, stored for later ranking work |
@@ -225,6 +225,7 @@ never rejected.
 | [Scaling](docs/SCALING.md) | more than one replica: what is shared, what is not, load balancer, failover |
 | [MCP server](docs/mcp.md) · [MCP architecture](docs/mcp-architecture.md) | stdio + HTTP tools, client setup, JSON-RPC lifecycle |
 | [Search architecture](docs/search-architecture.md) | discovery, extraction, reranking, floors, budgets |
+| [Semantic layer](docs/semantic-layer.md) | Exa embeddings, hybrid ranking, `findSimilar`, and why the index is per replica |
 | [GPU architecture](docs/tavilyd-gpu-architecture.md) · [CPU](docs/tavilyd-cpu-architecture.md) | reranker sidecar, CDI, FP16, VRAM; CPU-only override |
 | [Roadmap](ROADMAP.md) | from "runs in production" to "operable by a team" |
 | [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Releasing](RELEASING.md) | disclosure, dev setup, release pipeline |

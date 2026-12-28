@@ -206,6 +206,25 @@ type Config struct {
 	// first. 0 disables the cap.
 	ResearchMaxJobs int
 
+	// Semantic layer for the Exa facade. Embeddings are used here and nowhere
+	// else: /search keeps its cross-encoder ranking unchanged, because a second
+	// ranking signal on the Tavily surface would silently move existing results.
+	SemanticEnabled bool
+	// EmbeddingsURL selects the OpenAI-compatible embeddings endpoint. Empty
+	// means the built-in hash embedder: deterministic, offline, and lexical
+	// rather than semantic.
+	EmbeddingsURL    string
+	EmbeddingsModel  string
+	EmbeddingsAPIKey string
+	// SemanticWeight is the share of the blended score that comes from cosine
+	// similarity. 0 keeps the lexical order, 1 ranks on embeddings alone.
+	SemanticWeight float64
+	// SemanticIndexTTL is how long a fetched page stays searchable through
+	// /exa/findSimilar, and how long its URL is remembered as already embedded.
+	SemanticIndexTTL time.Duration
+	// SemanticMaxDocs bounds the per-replica index.
+	SemanticMaxDocs int
+
 	// Observability
 	LogLevel     slog.Level
 	MetricsAddr  string
@@ -374,6 +393,14 @@ func LoadFrom(getenv func(string) string) (*Config, error) {
 		ResearchCreateStatus:    p.int("RESEARCH_CREATE_STATUS", 200),
 		ResearchMaxTokensMini:   p.int("RESEARCH_MAX_TOKENS_MINI", 40000),
 		ResearchMaxTokensPro:    p.int("RESEARCH_MAX_TOKENS_PRO", 120000),
+
+		SemanticEnabled:  p.boolean("SEMANTIC_ENABLED", true),
+		EmbeddingsURL:    p.str("EMBEDDINGS_URL", ""),
+		EmbeddingsModel:  p.str("EMBEDDINGS_MODEL", "text-embedding-3-small"),
+		EmbeddingsAPIKey: p.str("EMBEDDINGS_API_KEY", ""),
+		SemanticWeight:   p.float("SEMANTIC_WEIGHT", 0.35),
+		SemanticIndexTTL: p.dur("SEMANTIC_INDEX_TTL", 24*time.Hour),
+		SemanticMaxDocs:  p.int("SEMANTIC_MAX_DOCS", 5000),
 
 		LogLevel:     p.level("LOG_LEVEL", slog.LevelInfo),
 		MetricsAddr:  p.str("METRICS_ADDR", "127.0.0.1:9090"),
@@ -653,6 +680,21 @@ func (c *Config) validate(p *parser) {
 	if c.MaxRedirects < 0 || c.MaxRedirects > 20 {
 		p.fail("MAX_REDIRECTS must be within [0,20]")
 	}
+	if c.SemanticWeight < 0 || c.SemanticWeight > 1 {
+		p.fail("SEMANTIC_WEIGHT must be within [0,1]")
+	}
+	if c.SemanticIndexTTL <= 0 || c.SemanticIndexTTL > 30*24*time.Hour {
+		p.fail("SEMANTIC_INDEX_TTL must be within (0,720h]")
+	}
+	if c.SemanticMaxDocs < 1 || c.SemanticMaxDocs > 1000000 {
+		p.fail("SEMANTIC_MAX_DOCS must be between 1 and 1000000")
+	}
+	if c.EmbeddingsURL != "" {
+		if u, err := url.Parse(c.EmbeddingsURL); err != nil || u.Host == "" ||
+			(u.Scheme != "http" && u.Scheme != "https") {
+			p.fail("EMBEDDINGS_URL must be an http(s) URL; leave it empty for the built-in offline hash embedder")
+		}
+	}
 	for _, entry := range c.SSRFAllowlist {
 		e := strings.TrimSpace(entry)
 		if e == "" {
@@ -690,7 +732,26 @@ func (c *Config) Redacted() map[string]any {
 		"fetch_concurrency": c.FetchConcurrency, "browser_max_tabs": c.BrowserMaxTabs,
 		"extract_llm": c.ExtractLLM, "extract_llm_timeout": c.ExtractLLMTimeout.String(),
 		"proxy_mode": c.ProxyMode, "proxy_policy": c.ProxyPolicy,
+		// The embeddings URL and model are safe to log; EMBEDDINGS_API_KEY is
+		// never included, only whether one is set, and credentials embedded in
+		// the URL are stripped because a token in a URL is still a token.
+		"semantic_enabled": c.SemanticEnabled, "embeddings": redactURLCredentials(c.EmbeddingsURL),
+		"embeddings_model": c.EmbeddingsModel, "embeddings_auth": c.EmbeddingsAPIKey != "",
 	}
+}
+
+// redactURLCredentials drops userinfo from a URL so a token smuggled into one
+// does not reach the startup log line.
+func redactURLCredentials(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.User == nil {
+		return raw
+	}
+	u.User = nil
+	return u.String()
 }
 
 type parser struct {

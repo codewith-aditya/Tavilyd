@@ -418,7 +418,24 @@ curl -sS -X POST http://localhost:8080/exa/contents \
   -d '{"ids":["https://en.wikipedia.org/wiki/Kubernetes"],"text":true,"highlights":true}'
 ```
 
+```bash
+curl -sS -X POST http://localhost:8080/exa/findSimilar \r
+  -H 'Content-Type: application/json' \r
+  -H "x-api-key: <API_KEY>" \r
+  -d '{"url":"https://en.wikipedia.org/wiki/Kubernetes","numResults":5}'
+```
+
 - `numResults` is clamped to the local maximum of 20; no pagination.
+- `type: neural|auto|deep` also ranks by embedding similarity: candidates get a
+  `semantic_score`, the response reports `resolvedSearchType` (`neural` or
+  `keyword`) and `SEMANTIC_WEIGHT` decides how much of the blended score comes
+  from embeddings. `lite`/`fast` stay keyword-only. See
+  [docs/semantic-layer.md](docs/semantic-layer.md).
+- `POST /exa/findSimilar` takes `{"url"}` or `{"query"}` plus optional
+  `numResults` (1-25, default 10) and returns neighbours from pages this replica
+  fetched through `/extract` or `/exa/contents`. An URL that was never fetched is
+  `404 url not indexed yet; call /exa/contents first` - neighbours are never
+  invented.
 - Search types: `lite` → fast, `deep`/`deep-lite` → advanced, otherwise basic.
 - `/exa/search` gets an 8 s deadline (per-result images stay enabled); Tavily
   endpoints keep the 6 s budget.
