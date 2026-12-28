@@ -199,14 +199,32 @@ func run() error {
 		llmClient   *llm.Client
 		researchMgr *research.Manager
 	)
-	if cfg.ResearchEnabled && cfg.LLMBaseURL != "" {
-		llmClient, err = llm.New(cfg, log)
-		if err != nil {
-			return fmt.Errorf("llm: %w", err)
+	// One client serves every model call, so LLM_MAX_CONCURRENCY bounds the
+	// structured-extraction fan-out and research together. The client is built
+	// whenever a backend is configured, because /extract format=json uses it even
+	// with research disabled.
+	if cfg.LLMBaseURL != "" {
+		client, cerr := llm.New(cfg, log)
+		switch {
+		case cerr != nil && cfg.ResearchEnabled:
+			return fmt.Errorf("llm: %w", cerr)
+		case cerr != nil:
+			// Research is off and extraction has a local fallback: a broken
+			// optional backend degrades the feature instead of stopping the server.
+			log.Warn("llm client unavailable; structured extraction stays deterministic", "error", cerr)
+		default:
+			llmClient = client
+			if strings.HasPrefix(cfg.LLMBaseURL, "http://") && !privateLLMHost(cfg.LLMBaseURL) {
+				log.Warn("LLM_BASE_URL is plain HTTP to a non-private host; prompts and API keys cross the network unencrypted", "host", cfg.LLMBaseURL)
+			}
 		}
-		if strings.HasPrefix(cfg.LLMBaseURL, "http://") && !privateLLMHost(cfg.LLMBaseURL) {
-			log.Warn("LLM_BASE_URL is plain HTTP to a non-private host; prompts and API keys cross the network unencrypted", "host", cfg.LLMBaseURL)
-		}
+	}
+
+	// Answers and /crawl instruction filtering keep their research gate: enabling
+	// the model for extraction must not silently change /search.
+	var answerLLM *llm.Client
+	if cfg.ResearchEnabled && llmClient != nil {
+		answerLLM = llmClient
 		store, serr := research.NewStore(cfg.RedisURL, cfg.ResearchResultTTL)
 		if serr != nil {
 			return fmt.Errorf("research store: %w", serr)
@@ -228,8 +246,16 @@ func run() error {
 			"queue", "redis", "replica", queue.ID())
 	}
 
+	var structuredLLM extract.LLMClient
+	if cfg.ExtractLLM && llmClient != nil {
+		structuredLLM = llmClient
+	}
 	deps := api.Deps{
 		Config: cfg, Log: log, Metrics: metrics, Cache: cacheStore, Searcher: searcher, SearcherProxy: searcherProxy,
+		Structured: extract.NewStructuredExtractor(extract.StructuredConfig{
+			Client: structuredLLM, APIKey: cfg.LLMAPIKey,
+			Timeout: cfg.ExtractLLMTimeout, Logger: log,
+		}),
 		Extractor: extractor, Scorer: scorer, Chunker: chunker,
 		Auth:        security.NewAuthenticator(cfg.APIKeys),
 		AdminAuth:   adminAuth,
@@ -237,7 +263,7 @@ func run() error {
 		Concurrency: crawlConcurrency,
 		Limiter:     rateLimiter,
 		Proxy:       proxyEngine,
-		LLM:         llmClient,
+		LLM:         answerLLM,
 		Usage:       usageStore,
 	}
 	// A nil *research.Manager stored in the interface is not a nil interface, so

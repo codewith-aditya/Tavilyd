@@ -93,11 +93,36 @@ func TestLoadRejectsInvalidValues(t *testing.T) {
 		// The limiter backend is an either/or: a typo must not silently fall back to
 		// a per-process bucket under a load balancer.
 		"bad rate limit backend": {"RATE_LIMIT_BACKEND": "memcached"},
+		// A sub-second model budget would fail every structured extraction; an
+		// hour-long one would hold the request open past the extract timeout.
+		"extract llm timeout too short": {"EXTRACT_LLM_TIMEOUT": "10ms"},
+		"extract llm timeout too long":  {"EXTRACT_LLM_TIMEOUT": "2m"},
+		"bad extract llm flag":          {"EXTRACT_LLM": "maybe"},
 	}
 	for name, env := range cases {
 		if _, err := LoadFrom(envMap(env)); err == nil {
 			t.Errorf("%s: expected an error", name)
 		}
+	}
+}
+
+// TestStructuredExtractionSettings pins the two knobs of /extract format=json:
+// the model is on by default (the deterministic table is always available) and the
+// per-call budget is bounded.
+func TestStructuredExtractionSettings(t *testing.T) {
+	cfg, err := LoadFrom(envMap(map[string]string{}))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !cfg.ExtractLLM || cfg.ExtractLLMTimeout != 20*time.Second {
+		t.Fatalf("defaults: llm=%v timeout=%v", cfg.ExtractLLM, cfg.ExtractLLMTimeout)
+	}
+	cfg, err = LoadFrom(envMap(map[string]string{"EXTRACT_LLM": "off", "EXTRACT_LLM_TIMEOUT": "5s"}))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cfg.ExtractLLM || cfg.ExtractLLMTimeout != 5*time.Second {
+		t.Fatalf("overrides: llm=%v timeout=%v", cfg.ExtractLLM, cfg.ExtractLLMTimeout)
 	}
 }
 

@@ -85,6 +85,8 @@ startup. Defaults from `internal/config/config.go` plus compose-only vars.
 | `CLEAN_MAX_TOKEN_CHARS` | `2000` |
 | `CLEAN_MIN_ALPHA` | `0.4` |
 | `EXTRACT_CACHE_TTL` | `24*h` |
+| `EXTRACT_LLM` | `true` (model shapes /extract format=json when LLM_BASE_URL and LLM_API_KEY are set) |
+| `EXTRACT_LLM_TIMEOUT` | `20*s` (one model call, within [1s,60s]) |
 | `FETCH_ADVANCED_TIMEOUT` | `4*s` |
 | `FETCH_BASIC_TIMEOUT` | `2*s` |
 | `FETCH_CONCURRENCY` | `12` |

@@ -8,6 +8,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/astralabs/tavilyd/internal/extract"
 )
 
 // FlexibleBool accepts true/false, "true"/"false" and Tavily's
@@ -330,6 +332,12 @@ type ExtractRequest struct {
 	Timeout              *float64   `json:"timeout"`
 	IncludeUsage         bool       `json:"include_usage"`
 	APIKey               string     `json:"api_key"`
+	// JSONSchema shapes each result when Format is "json": a small JSON Schema
+	// object (type: object, properties, required). Ignored for other formats.
+	JSONSchema map[string]any `json:"json_schema,omitempty"`
+	// ExtractPrompt is an optional instruction for the JSON path, e.g. "prices in
+	// USD". Ignored for other formats.
+	ExtractPrompt string `json:"extract_prompt,omitempty"`
 }
 
 // ValidatedExtract is the normalized extract request.
@@ -344,6 +352,10 @@ type ValidatedExtract struct {
 	IncludePublishedDate bool
 	Timeout              float64
 	IncludeUsage         bool
+	// Schema is the compiled caller schema for format=json, nil otherwise.
+	Schema *extract.StructuredSchema
+	// ExtractPrompt is the trimmed JSON-path instruction.
+	ExtractPrompt string
 }
 
 // Validate enforces Tavily's documented limits.
@@ -383,10 +395,29 @@ func (r *ExtractRequest) Validate() (*ValidatedExtract, error) {
 	}
 	format := strings.ToLower(strings.TrimSpace(r.Format))
 	if format == "" {
-		format = "markdown"
+		// json_schema carries no meaning for markdown, so sending only the schema
+		// can only have meant json. Existing markdown callers are unaffected.
+		if len(r.JSONSchema) > 0 {
+			format = "json"
+		} else {
+			format = "markdown"
+		}
 	}
-	if format != "markdown" && format != "text" {
-		return nil, fmt.Errorf("format must be one of: markdown, text")
+	var schema *extract.StructuredSchema
+	switch format {
+	case "markdown", "text":
+	case "json":
+		compiled, serr := extract.ParseSchema(r.JSONSchema)
+		if serr != nil {
+			return nil, fmt.Errorf("json_schema: %w", serr)
+		}
+		schema = compiled
+	default:
+		return nil, fmt.Errorf("format must be one of: markdown, text, json")
+	}
+	prompt := ""
+	if schema != nil {
+		prompt = strings.TrimSpace(r.ExtractPrompt)
 	}
 	chunks := 3
 	if r.ChunksPerSource != nil {
@@ -410,6 +441,7 @@ func (r *ExtractRequest) Validate() (*ValidatedExtract, error) {
 		ExtractDepth: depth, Format: format, IncludeImages: r.IncludeImages,
 		IncludeFavicon: r.IncludeFavicon, IncludePublishedDate: r.IncludePublishedDate,
 		Timeout: timeout, IncludeUsage: r.IncludeUsage,
+		Schema: schema, ExtractPrompt: prompt,
 	}, nil
 }
 
@@ -473,6 +505,9 @@ type ExtractResult struct {
 	Images        []string `json:"images,omitempty"`
 	Favicon       *string  `json:"favicon,omitempty"`
 	PublishedDate *string  `json:"published_date,omitempty"`
+	// JSON is the schema-shaped object for format=json, absent otherwise. Every
+	// requested property is present, null when the page does not state it.
+	JSON map[string]any `json:"json,omitempty"`
 }
 
 // FailedResult explains why one URL could not be extracted.

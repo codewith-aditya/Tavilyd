@@ -33,14 +33,20 @@ type Fetcher interface {
 }
 
 // Article is the extracted, renderable form of a page.
+//
+// Language ("en", "en-US", from <html lang> or a locale meta tag) and Links (the
+// page's absolute hrefs, from the HTML because the cleanup layer strips link
+// syntax from the Markdown) exist for the structured-extraction JSON path.
 type Article struct {
 	Title         string
 	Byline        string
 	SiteName      string
 	Excerpt       string
+	Language      string
 	Markdown      string
 	Text          string
 	Images        []string
+	Links         []string
 	Length        int
 	PublishedDate string
 	// HTTPStatus and RawBytes are diagnostics only (never cached).

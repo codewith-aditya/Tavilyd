@@ -41,6 +41,13 @@ type ResearchManager interface {
 	Cancel(id string)
 }
 
+// StructuredExtractor is the /extract format=json path. It is an interface so
+// handlers can be tested with canned objects instead of a live model.
+type StructuredExtractor interface {
+	Extract(ctx context.Context, doc extract.StructuredDoc, schema *extract.StructuredSchema, prompt string) (map[string]any, string)
+	Mode() string
+}
+
 // UsageStore is the slice of usage.Store the HTTP layer needs.
 //
 // It is an interface for one reason: the store talks to Redis, and the export
@@ -62,6 +69,7 @@ type Server struct {
 	searcher      *search.Client
 	searcherProxy *search.Client
 	extractor     *extract.Extractor
+	structured    StructuredExtractor
 	scorer        *rerank.Scorer
 	chunker       *rerank.Chunker
 	auth          *security.Authenticator
@@ -93,24 +101,28 @@ type Deps struct {
 	Searcher      *search.Client
 	SearcherProxy *search.Client
 	Extractor     *extract.Extractor
-	Scorer        *rerank.Scorer
-	Chunker       *rerank.Chunker
-	Auth          *security.Authenticator
-	AdminAuth     *security.Authenticator
-	KeyStore      *security.KeyStore
-	Concurrency   *security.Concurrency
-	Limiter       security.Limiter
-	Proxy         *proxy.Engine
-	Research      ResearchManager
-	LLM           *llm.Client
-	Usage         UsageStore
+	// Structured is the /extract format=json path. Nil keeps the deterministic
+	// field table, which needs no model and is a complete answer.
+	Structured  StructuredExtractor
+	Scorer      *rerank.Scorer
+	Chunker     *rerank.Chunker
+	Auth        *security.Authenticator
+	AdminAuth   *security.Authenticator
+	KeyStore    *security.KeyStore
+	Concurrency *security.Concurrency
+	Limiter     security.Limiter
+	Proxy       *proxy.Engine
+	Research    ResearchManager
+	LLM         *llm.Client
+	Usage       UsageStore
 }
 
 // NewServer builds the HTTP layer.
 func NewServer(d Deps) *Server {
 	srv := &Server{
 		cfg: d.Config, log: d.Log, metrics: d.Metrics, cache: d.Cache,
-		searcher: d.Searcher, searcherProxy: d.SearcherProxy, extractor: d.Extractor, scorer: d.Scorer,
+		searcher: d.Searcher, searcherProxy: d.SearcherProxy, extractor: d.Extractor,
+		structured: structuredOrDeterministic(d.Structured, d.Log), scorer: d.Scorer,
 		chunker: d.Chunker, auth: d.Auth, adminAuth: d.AdminAuth, keyStore: d.KeyStore,
 		concurrency: d.Concurrency,
 		limiter:     d.Limiter, proxy: d.Proxy,
@@ -122,6 +134,15 @@ func NewServer(d Deps) *Server {
 		srv.llmProbe.Start(context.Background())
 	}
 	return srv
+}
+
+// structuredOrDeterministic falls back to the local field table when no JSON path
+// was wired: deterministic extraction is a supported mode, not a stub.
+func structuredOrDeterministic(s StructuredExtractor, log *slog.Logger) StructuredExtractor {
+	if s != nil {
+		return s
+	}
+	return extract.NewStructuredExtractor(extract.StructuredConfig{Logger: log})
 }
 
 // searchPayload is what gets cached for /search (request metadata excluded so
@@ -1215,6 +1236,9 @@ func (s *Server) HandleExtract(w http.ResponseWriter, r *http.Request) {
 	out := make([]ExtractResult, len(v.URLs))
 	failed := make([]FailedResult, 0)
 	errs := make([]error, len(v.URLs))
+	// modes records which path shaped each object; the response header reports the
+	// request as a whole (X-Extract-Mode).
+	modes := make([]string, len(v.URLs))
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(max(1, s.cfg.FetchConcurrency))
 	for i, u := range v.URLs {
@@ -1247,6 +1271,12 @@ func (s *Server) HandleExtract(w http.ResponseWriter, r *http.Request) {
 			if v.IncludeImages {
 				res.Images = art.Images
 			}
+			if v.Schema != nil {
+				// Same goroutine as the fetch: the per-URL budget stays the request
+				// deadline, the LLM client has its own semaphore, and URLs are still
+				// limited only by FetchConcurrency.
+				res.JSON, modes[i] = s.structured.Extract(gctx, structuredDoc(u, art), v.Schema, v.ExtractPrompt)
+			}
 			out[i] = res
 			return nil
 		})
@@ -1270,6 +1300,9 @@ func (s *Server) HandleExtract(w http.ResponseWriter, r *http.Request) {
 	}
 	s.finishTimings(timings)
 	w.Header().Set("X-Timing", timings.Header())
+	if v.Schema != nil {
+		w.Header().Set("X-Extract-Mode", requestExtractMode(modes, s.structured))
+	}
 	resp := ExtractResponse{
 		Results: results, FailedResults: failed,
 		ResponseTime: seconds(start), RequestID: RequestID(r.Context()),
@@ -1312,6 +1345,41 @@ func remaining(ctx context.Context) time.Duration {
 func seconds(start time.Time) float64 { return math.Round(time.Since(start).Seconds()*1000) / 1000 }
 
 func round4(v float64) float64 { return math.Round(v*10000) / 10000 }
+
+// structuredDoc adapts one extracted page to the JSON path's input.
+func structuredDoc(rawURL string, art *extract.Article) extract.StructuredDoc {
+	return extract.StructuredDoc{
+		URL:           rawURL,
+		Title:         art.Title,
+		Description:   art.Excerpt,
+		Author:        art.Byline,
+		PublishedDate: art.PublishedDate,
+		Language:      art.Language,
+		SiteName:      art.SiteName,
+		Text:          art.Text,
+		Markdown:      art.Markdown,
+	}
+}
+
+// requestExtractMode reports "llm" only when every object came from the model. One
+// fallback means the caller is reading the deterministic table somewhere, so
+// saying "llm" would be a lie about the body it holds.
+func requestExtractMode(modes []string, s StructuredExtractor) string {
+	seen := false
+	for _, mode := range modes {
+		if mode == "" {
+			continue
+		}
+		seen = true
+		if mode != extract.ModeLLM {
+			return extract.ModeDeterministic
+		}
+	}
+	if !seen {
+		return s.Mode()
+	}
+	return extract.ModeLLM
+}
 
 // publicError sanitizes internal failures for the failed_results array.
 func publicError(err error) string {

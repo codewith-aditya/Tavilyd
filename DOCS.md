@@ -439,9 +439,122 @@ curl -sS -X POST http://localhost:8080/extract \
 ```
 
 `urls` accepts a string or list (max 20), `extract_depth` is `basic|advanced`,
-`format` is `markdown|text`, and `query`/`chunks_per_source` rerank chunks.
+`format` is `markdown|text|json`, and `query`/`chunks_per_source` rerank chunks.
 Response: `results[]` with `url`, `raw_content`, `images`, `failed_results[]`,
 `response_time`, `request_id`.
+
+### Structured extraction (`format: "json"`)
+
+Send a small JSON Schema and every URL comes back as one object shaped by it:
+
+```bash
+curl -sS -X POST http://localhost:8080/extract \
+  -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer $KEY" \
+  -d '{
+    "urls": ["https://example.com/pricing"],
+    "format": "json",
+    "extract_prompt": "monthly prices in USD only",
+    "json_schema": {
+      "type": "object",
+      "properties": {
+        "product":  {"type": "string"},
+        "price":    {"type": "number"},
+        "currency": {"type": "string", "enum": ["USD", "EUR"]},
+        "features": {"type": "array", "items": {"type": "string"}},
+        "title":    {"type": "string"},
+        "url":      {"type": "string"}
+      },
+      "required": ["product", "price"]
+    }
+  }' | python3 -m json.tool
+```
+
+```json
+{
+  "results": [
+    {
+      "url": "https://example.com/pricing",
+      "raw_content": "…the same Markdown as format=markdown…",
+      "json": {
+        "product": "Pro",
+        "price": 49,
+        "currency": "USD",
+        "features": ["SSO", "audit log"],
+        "title": "Pricing",
+        "url": "https://example.com/pricing"
+      }
+    }
+  ],
+  "failed_results": [],
+  "response_time": 0.401,
+  "request_id": "3f2a…"
+}
+```
+
+`json` is **additive**: `url` and `raw_content` keep their meaning, so a caller can
+keep the markdown as grounding. Every property in the schema is present in the
+object - a value the page does not state is `null`, so "absent" never has to be
+guessed. A URL that fails stays in `failed_results[]` with its error and carries no
+`json`. Sending `json_schema` without `format` implies `format: "json"`; sending it
+with `format: "markdown"` is ignored, like every unknown field.
+
+The schema subset is deliberately small and everything outside it is a `400`:
+
+| Rule | Accepted |
+|---|---|
+| root | `"type": "object"` with at least one property |
+| property types | `string`, `number`, `integer`, `boolean`, `object`, `array` |
+| nesting | one level: object members and `array.items` |
+| keywords | `type`, `properties`, `required`, `items`, `enum` (`description`/`title` are ignored decoration) |
+| refused | `oneOf`, `anyOf`, `allOf`, `$ref`, `$defs`, `not`, `patternProperties`, `dependentSchemas`, union types (`["string","null"]`) |
+| size | at most 32 properties and 8 KB serialized |
+| `extract_prompt` | optional instruction, truncated at 2000 characters |
+
+`X-Extract-Mode` says which path produced the objects (only sent for `format: "json"`):
+
+| Header | Meaning |
+|---|---|
+| `llm` | every `json` object came from the model |
+| `deterministic` | at least one object came from the local field table: no model configured, `EXTRACT_LLM=off`, or the model call failed |
+
+#### LLM path
+
+Used when `LLM_BASE_URL` and `LLM_API_KEY` are set and `EXTRACT_LLM=on` (default;
+`LLM_BASE_URL` no longer requires `RESEARCH_ENABLED`). The prompt carries the
+schema, the page Markdown (truncated to 12 000 characters) and `extract_prompt`;
+the model is asked for JSON only and its answer is validated against the schema
+(types, `required`, `enum`) with unknown keys dropped. One retry follows an
+invalid answer, then the deterministic table takes over - a caller never gets a
+`500` because the model was down.
+
+Env vars: `EXTRACT_LLM` (`on|off`), `EXTRACT_LLM_TIMEOUT` (default `20s`, one call;
+the request timeout still applies), `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`, and
+`LLM_MAX_CONCURRENCY`, which bounds structured extraction and research together.
+
+#### Deterministic path
+
+Runs without any external service, so structured extraction works offline and in
+air-gapped deployments. Property names are matched with case and separators
+ignored (`published_date`, `publishedDate` and `Published Date` are one field):
+
+| Property (aliases) | Filled from |
+|---|---|
+| `title`, `headline` | `<title>`, `og:title` or `h1` |
+| `url`, `link`, `source_url` | the requested URL |
+| `description`, `excerpt`, `meta_description` | meta description or the readability excerpt |
+| `author`, `byline` | meta author or JSON-LD author |
+| `published_date`, `date`, `publication_date` | `article:published_time`, JSON-LD `datePublished`, `<time datetime>` |
+| `language`, `lang`, `locale` | `<html lang>`, `content-language`, `og:locale` |
+| `site_name`, `site` | `og:site_name` |
+| `word_count`, `words` | whitespace words in the readable text |
+| `links`, `urls`, `hrefs` (array of strings) | absolute hrefs from the page, deduplicated, max 20 |
+| `summary`, `abstract` | first ~240 characters of the readable text |
+| anything else | `null` |
+
+A value the declared type cannot hold is also `null`: asking for `title` as an
+`integer` returns `null` instead of a coerced string, and a value outside a declared
+`enum` is dropped rather than sent.
 
 ## `/research`
 

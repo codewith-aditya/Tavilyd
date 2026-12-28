@@ -174,6 +174,13 @@ type Config struct {
 	LLMMaxConcurrency  int
 	LLMThinking        string
 	LLMCAFile          string
+	// ExtractLLM lets the model shape /extract format=json responses. Off (or no
+	// LLM_BASE_URL/LLM_API_KEY) means the deterministic field table runs, which is
+	// a complete answer that needs no external service.
+	ExtractLLM bool
+	// ExtractLLMTimeout bounds one model call for structured extraction. The
+	// request timeout still applies on top, so this is a per-URL ceiling.
+	ExtractLLMTimeout time.Duration
 
 	// Research
 	ResearchEnabled         bool
@@ -348,6 +355,8 @@ func LoadFrom(getenv func(string) string) (*Config, error) {
 		LLMMaxConcurrency:  p.int("LLM_MAX_CONCURRENCY", 2),
 		LLMThinking:        p.str("LLM_THINKING", "auto"),
 		LLMCAFile:          p.str("LLM_CA_FILE", ""),
+		ExtractLLM:         p.onoff("EXTRACT_LLM", true),
+		ExtractLLMTimeout:  p.dur("EXTRACT_LLM_TIMEOUT", 20*time.Second),
 
 		ResearchEnabled:         p.boolean("RESEARCH_ENABLED", llmBase != ""),
 		ResearchWorkers:         p.int("RESEARCH_WORKERS", 2),
@@ -611,6 +620,9 @@ func (c *Config) validate(p *parser) {
 	if c.LLMMaxConcurrency < 1 || c.LLMMaxConcurrency > 16 {
 		p.fail("LLM_MAX_CONCURRENCY must be within [1,16]")
 	}
+	if c.ExtractLLMTimeout < time.Second || c.ExtractLLMTimeout > time.Minute {
+		p.fail("EXTRACT_LLM_TIMEOUT must be within [1s,60s]")
+	}
 	if c.ResearchCreateStatus != 200 && c.ResearchCreateStatus != 201 {
 		p.fail("RESEARCH_CREATE_STATUS must be 200 or 201")
 	}
@@ -676,6 +688,7 @@ func (c *Config) Redacted() map[string]any {
 		"api_keys": keys, "searxng": c.SearxURL, "tei": c.TEIURL,
 		"browser": c.BrowserURL, "redis": strings.SplitN(c.RedisURL, "@", 2)[len(strings.SplitN(c.RedisURL, "@", 2))-1],
 		"fetch_concurrency": c.FetchConcurrency, "browser_max_tabs": c.BrowserMaxTabs,
+		"extract_llm": c.ExtractLLM, "extract_llm_timeout": c.ExtractLLMTimeout.String(),
 		"proxy_mode": c.ProxyMode, "proxy_policy": c.ProxyPolicy,
 	}
 }

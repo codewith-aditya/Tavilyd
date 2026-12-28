@@ -70,9 +70,11 @@ type cachedPage struct {
 	Byline        string    `json:"byline,omitempty"`
 	SiteName      string    `json:"site_name,omitempty"`
 	Excerpt       string    `json:"excerpt,omitempty"`
+	Language      string    `json:"language,omitempty"`
 	Markdown      string    `json:"markdown"`
 	Text          string    `json:"text,omitempty"`
 	Images        []string  `json:"images,omitempty"`
+	Links         []string  `json:"links,omitempty"`
 	Tier          int       `json:"tier"`
 	PublishedDate string    `json:"published_date,omitempty"`
 	FetchedAt     time.Time `json:"fetched_at"`
@@ -129,8 +131,8 @@ func (e *Extractor) FetchPage(ctx context.Context, rawURL, depth string, include
 			}
 			return &Article{
 				Title: cp.Title, Byline: cp.Byline, SiteName: cp.SiteName, Excerpt: cp.Excerpt,
-				Markdown: cp.Markdown, Text: cp.Text, Images: cp.Images, Length: len(cp.Markdown),
-				PublishedDate: cp.PublishedDate,
+				Language: cp.Language, Markdown: cp.Markdown, Text: cp.Text, Images: cp.Images,
+				Links: cp.Links, Length: len(cp.Markdown), PublishedDate: cp.PublishedDate,
 			}, 0, nil
 		}
 	}
@@ -243,7 +245,8 @@ func cacheFresh(cp cachedPage, maxAge int, has bool) bool {
 func (e *Extractor) store(ctx context.Context, key string, art *Article, tier int) {
 	cp := cachedPage{
 		Title: art.Title, Byline: art.Byline, SiteName: art.SiteName, Excerpt: art.Excerpt,
-		Markdown: art.Markdown, Text: art.Text, Images: art.Images, Tier: tier,
+		Language: art.Language,
+		Markdown: art.Markdown, Text: art.Text, Images: art.Images, Links: art.Links, Tier: tier,
 		PublishedDate: art.PublishedDate, FetchedAt: time.Now().UTC(),
 	}
 	b, err := json.Marshal(cp)

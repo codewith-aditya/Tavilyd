@@ -112,7 +112,9 @@ func ParseHTML(body []byte, pageURL, contentType string, opts ParseOptions) (*Ar
 	art.Markdown = md
 	art.Length = len(strings.TrimSpace(md))
 	art.Images = collectImages(cleaned, u, 25)
+	art.Links = collectLinks(cleaned, u, maxLinks)
 	art.PublishedDate = extractPublishedDate(doc)
+	art.Language = pageLanguage(doc)
 	art.Clean = report
 	art.CleanDuration = cleanDuration
 	if opts.Format == "text" {
@@ -234,6 +236,37 @@ func jsonLDDate(v any) string {
 	return ""
 }
 
+// pageLanguage reads the language the page declares, normalising "en_US" to
+// "en-US" so callers see one shape. Empty when the page says nothing.
+func pageLanguage(doc *goquery.Document) string {
+	if v, ok := doc.Find("html").First().Attr("lang"); ok {
+		if lang := normalizeLang(v); lang != "" {
+			return lang
+		}
+	}
+	for _, sel := range []string{
+		`meta[http-equiv="content-language"]`,
+		`meta[name="language"]`,
+		`meta[property="og:locale"]`,
+	} {
+		if v, ok := doc.Find(sel).First().Attr("content"); ok {
+			if lang := normalizeLang(v); lang != "" {
+				return lang
+			}
+		}
+	}
+	return ""
+}
+
+func normalizeLang(v string) string {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return ""
+	}
+	// "en_US" is a locale, not a language tag; BCP 47 uses a hyphen.
+	return strings.ReplaceAll(v, "_", "-")
+}
+
 func metaTitle(doc *goquery.Document) string {
 	for _, sel := range []string{`meta[property="og:title"]`, `meta[name="twitter:title"]`} {
 		if v, ok := doc.Find(sel).First().Attr("content"); ok && strings.TrimSpace(v) != "" {
@@ -269,6 +302,40 @@ func stripMarkdown(md string) string {
 		"[", "", "](", " (", ")", "",
 	)
 	return strings.TrimSpace(repl.Replace(md))
+}
+
+// collectLinks gathers absolute http(s) hrefs from the extracted content. It has
+// to happen here: the cleanup layer strips link syntax from the Markdown, so the
+// HTML fragment is the only place a caller can still learn the page's links.
+func collectLinks(htmlFragment string, base *url.URL, limit int) []string {
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(htmlFragment))
+	if err != nil {
+		return nil
+	}
+	seen := make(map[string]struct{}, limit)
+	out := make([]string, 0, limit)
+	doc.Find("a[href]").EachWithBreak(func(_ int, s *goquery.Selection) bool {
+		href, _ := s.Attr("href")
+		href = strings.TrimSpace(href)
+		if href == "" || strings.HasPrefix(href, "#") || strings.HasPrefix(strings.ToLower(href), "javascript:") {
+			return true
+		}
+		ref, err := url.Parse(href)
+		if err != nil {
+			return true
+		}
+		abs := base.ResolveReference(ref).String()
+		if !strings.HasPrefix(abs, "http://") && !strings.HasPrefix(abs, "https://") {
+			return true
+		}
+		if _, dup := seen[abs]; dup {
+			return true
+		}
+		seen[abs] = struct{}{}
+		out = append(out, abs)
+		return len(out) < limit
+	})
+	return out
 }
 
 func collectImages(htmlFragment string, base *url.URL, limit int) []string {

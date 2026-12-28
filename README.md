@@ -118,7 +118,7 @@ client.search("kubernetes readiness probe", max_results=5)
 | Route | What it does |
 |---|---|
 | `POST /search` | Tavily schema: depth, chunks, answer, raw content, images, dates, domains, exact match |
-| `POST /extract` | URLs → markdown/text, per-URL status, optional query reranking |
+| `POST /extract` | URLs → markdown/text, per-URL status, optional query reranking; `format=json` returns a schema-shaped object per URL |
 | `POST /map` | URL discovery: robots, sitemaps, BFS, optional LLM instructions |
 | `POST /crawl` | Bounded BFS with extraction |
 | `POST /research` + `GET /research/{id}` | Agent loop, SSE stream or polling |
@@ -206,6 +206,7 @@ never rejected.
 | `include_domains`, `exclude_domains`, `include_domains_mode` | supported | `prefer` boosts score by 0.05 |
 | `exact_match`, `safe_search`, `auto_parameters` | supported / approximated | auto parameters echoed in the response |
 | `include_usage` / `GET /usage` | approximated | Tavily credit emulation (search 1/2, extract per 5 URLs, map/crawl per 10 pages) |
+| `/extract` `format=json`, `json_schema`, `extract_prompt` | extension | every schema property present (`null` when unknown), `X-Extract-Mode: llm\|deterministic`; 32 properties / 8 KB / one nesting level max |
 | `Idempotency-Key` header | extension | replays the stored response for `IDEMPOTENCY_TTL`: no duplicate job, no double charge |
 | `/map`, `/crawl` | supported / approximated | robots merge, sitemap seeding, LLM URL scoring with keyword fallback |
 | `/research` create + GET, `files`, `output_length` | approximated | create defaults to **200** because the official SDK only accepts 200 (`RESEARCH_CREATE_STATUS=201` opts into the spec value) |
