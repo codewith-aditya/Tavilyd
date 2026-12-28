@@ -296,3 +296,38 @@ func TestRedisLimiterBucketExpires(t *testing.T) {
 		t.Fatalf("bucket expiry %s is longer than the configured window", ttl)
 	}
 }
+
+// TestRedisLimiterPerKeyOverride is AllowWith against the real script: the override
+// has to reach the EVAL arguments, or a key issued with 2 rps would silently be
+// limited at whatever the deployment was configured with.
+func TestRedisLimiterPerKeyOverride(t *testing.T) {
+	url := testRedisURL(t)
+
+	// Service-wide values are intentionally much looser than the override, so an
+	// ignored argument shows up as allowed requests rather than as a flaky boundary.
+	limiter, err := NewRedisLimiter(url, 100, 50, nil)
+	if err != nil {
+		t.Fatalf("construct: %v", err)
+	}
+	defer func() { _ = limiter.Close() }()
+	ctx := context.Background()
+
+	identity := "test:override:" + time.Now().Format("150405.000000000")
+	for i := 0; i < 2; i++ {
+		if ok, _ := limiter.AllowWith(ctx, identity, 2, 2); !ok {
+			t.Fatalf("request %d of a 2-token override was refused", i+1)
+		}
+	}
+	ok, retry := limiter.AllowWith(ctx, identity, 2, 2)
+	if ok {
+		t.Fatal("the third request against a shared burst of 2 was allowed: the override did not reach the script")
+	}
+	if retry <= 0 || retry > time.Second {
+		t.Fatalf("retry hint = %s, want the 500ms an override of 2 rps implies", retry)
+	}
+
+	// A different identity at the service-wide burst is untouched by that refusal.
+	if ok, _ := limiter.AllowWith(ctx, identity+":other", 0, 0); !ok {
+		t.Fatal("a second identity was refused by another key's bucket")
+	}
+}

@@ -93,7 +93,28 @@ curl -sS -X POST http://localhost:8080/keys \
 # }
 ```
 
-The plaintext is in that one response and nowhere else. The store keeps the
+A key can carry its own rate limit instead of the service-wide one, which is what
+enterprise buyers ask for first:
+
+```bash
+curl -sS -X POST http://localhost:8080/keys \
+  -H "Authorization: Bearer $ADMIN_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"label":"acme-batch","rate_limit_rps":2,"rate_limit_burst":2}' | jq
+# {
+#   "id": "4b1f0c8a9d2e6f31",
+#   "key": "tvly-1f6a...",
+#   "label": "acme-batch",
+#   "created_at": "2026-12-26T18:07:52Z",
+#   "rate_limit_rps": 2,
+#   "rate_limit_burst": 2,
+#   "note": "store this now: only its fingerprint is kept, so it cannot be shown again"
+# }
+```
+
+Both fields are omitted when they are `0`, so seeing one in
+`GET /keys` means that key is limited differently from the rest. The plaintext is
+in that one response and nowhere else. The store keeps the
 SHA-256 of the token, and the record id *is* that fingerprint (16 hex
 characters), which makes the id safe to paste in a ticket. Losing the secret means
 revoking the key and issuing another — there is no recovery path, by design.
@@ -134,7 +155,9 @@ other billable route, so a leaked customer key and a leaked admin key are not th
 same incident. Managed keys are billed and rate-limited exactly like environment
 keys, because identity is the token itself. Validation is deliberately boring:
 `label` is required and at most 64 characters, `credit_limit` is optional and
-must be `>= 0`.
+must be `>= 0`, `rate_limit_rps` is optional and must be within `0.1`–`1000`,
+`rate_limit_burst` is optional, must be within `1`–`10000` and only makes sense
+together with `rate_limit_rps`.
 
 ### How keys work
 
@@ -159,6 +182,25 @@ per **verified** key, not global: two valid keys get two independent buckets.
 A missing, invalid or rotated `Authorization` header is bucketed per peer
 address instead, so inventing keys does not create fresh quota. Raise
 `RATE_LIMIT_RPS`/`RATE_LIMIT_BURST` in `.env` and restart to change them.
+
+#### Per-key limits (`POST /keys`)
+
+A managed key can be issued with a budget of its own, which then replaces the
+service-wide one for that key and nothing else:
+
+| `POST /keys` field | range | meaning |
+|---|---|---|
+| `rate_limit_rps` | `0.1`–`1000` | sustained requests per second for this key |
+| `rate_limit_burst` | `1`–`10000` | burst bucket size; only with `rate_limit_rps` |
+
+`0` or absent inherits `RATE_LIMIT_RPS`/`RATE_LIMIT_BURST`, so existing keys behave
+exactly as before, and `rate_limit_rps` without `rate_limit_burst` keeps the
+service-wide burst. Two keys never share a bucket, so one key at its limit cannot
+spend another key's budget, and the refusal is the same `429` envelope with
+`Retry-After`. The override is enforced even when `RATE_LIMIT_RPS=0` (service-wide
+limiting off), which is how a deployment ships limits to one customer only.
+Refusals are counted in `tavilyd_per_key_rate_limited_total`; that counter carries
+no key label on purpose, since one series per key would grow with the customer list.
 
 #### One bucket per deployment (`RATE_LIMIT_BACKEND=redis`)
 

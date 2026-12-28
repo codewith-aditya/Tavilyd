@@ -292,6 +292,11 @@ REDIS_CLI=/f/tools/redis/redis-cli.exe bash scripts/e2e_keys_redis.sh
   (`internal/security/redislimit.go`, one Lua script, one hash per caller named
   `rl:v1:<8-byte hash>` so peer addresses never appear in the keyspace). Needed as
   soon as there is more than one replica: per-process buckets multiply the limit.
+- A managed key can carry `rate_limit_rps`/`rate_limit_burst` (see `KeyRateLimit` in
+  `internal/security/keystore.go`). Both limiters implement `BudgetedLimiter`, and
+  `RateLimitMiddleware` reads the override from the request context, where
+  `APIKeyContextMiddleware` put it from the record it already authenticated - so a
+  key with a budget of its own is limited even when `RATE_LIMIT_RPS=0`.
 - The shared limiter **fails open**: a Redis error allows the request, increments
   `fallbacks` (also exported as `tavilyd_rate_limit_fallback_total`), logs at most
   once per 30s, and starts a 5s cooldown during which Redis is not contacted at all.
@@ -341,9 +346,12 @@ same time as without it.
 
 - `internal/security/pgstore.go` implements the existing `KeyBackend` interface over
   one table, `api_keys` (`id text primary key, label, created_at, last_seen, revoked,
-  revoked_at, credit_limit`), plus a partial index on live rows.
-- The schema is applied with `CREATE TABLE IF NOT EXISTS` on startup: idempotent, no
-  migration tool yet, because no column has changed shape yet.
+  revoked_at, credit_limit, rate_limit_rps, rate_limit_burst`), plus a partial index
+  on live rows.
+- The schema is applied on startup and must stay idempotent: `CREATE TABLE IF NOT
+  EXISTS` for a new database, plus `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` for the
+  two per-key rate limit columns, which an older table does not have. No migration
+  tool yet, because no column has *changed* shape.
 - `TouchSeen` is a single-column `UPDATE`. It must never be "simplified" into a full
   upsert: that is the write that can clear a revocation.
 - Timestamps are truncated to **microseconds** in `KeyStore` (`nowStamp`), because

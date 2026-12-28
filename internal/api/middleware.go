@@ -23,7 +23,18 @@ type ctxKey int
 const (
 	ctxRequestID ctxKey = iota
 	ctxAPIKey
+	// ctxAPIKeyRateLimit carries the budget the key itself was issued with. It is set
+	// by APIKeyContextMiddleware and read by RateLimitMiddleware, which run in that
+	// order in the router chain, so the limiter never sees a credential the store has
+	// not already verified.
+	ctxAPIKeyRateLimit
 )
+
+// keyRateLimit is a per-key bucket as the request path needs it.
+type keyRateLimit struct {
+	rps   float64
+	burst int
+}
 
 // RequestIDMiddleware assigns a request id, stores it in the context and echoes
 // it back in X-Request-ID.
@@ -58,6 +69,18 @@ func APIKeyFromContext(ctx context.Context) string {
 		return v
 	}
 	return "anonymous"
+}
+
+// withAPIKeyRateLimit records the override that came with the verified credential.
+func withAPIKeyRateLimit(ctx context.Context, rps float64, burst int) context.Context {
+	return context.WithValue(ctx, ctxAPIKeyRateLimit, keyRateLimit{rps: rps, burst: burst})
+}
+
+// apiKeyRateLimit returns the override for this request, and whether there is one.
+// A record with rps 0 inherits the service-wide budget, so it reports false.
+func apiKeyRateLimit(ctx context.Context) (keyRateLimit, bool) {
+	v, ok := ctx.Value(ctxAPIKeyRateLimit).(keyRateLimit)
+	return v, ok && v.rps > 0
 }
 
 // RecoverMiddleware converts panics into 500 responses instead of killing the
@@ -172,24 +195,44 @@ func AccessLogMiddleware(log *slog.Logger, m *observability.Metrics, routeOf fun
 	}
 }
 
-// RateLimitMiddleware applies the per-key token bucket.
+// RateLimitMiddleware applies the token bucket of the caller: the key's own bucket
+// when the key was issued with a rate limit, the service-wide one otherwise.
 func RateLimitMiddleware(limiter security.Limiter, m *observability.Metrics) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if limiter == nil || !limiter.Enabled() || isHealthPath(r.URL.Path) {
+			if limiter == nil || isHealthPath(r.URL.Path) {
 				next.ServeHTTP(w, r)
 				return
 			}
-			ok, retry := limiter.Allow(r.Context(), rateLimitKey(r))
-			if !ok {
-				if m != nil {
-					m.RateLimited.Inc()
-				}
-				setRetryAfter(w, int64(retry.Seconds()))
-				writeError(w, r, ErrRateLimited)
+			budget, hasBudget := apiKeyRateLimit(r.Context())
+			// A key with its own limit is still limited when the service-wide limiter is
+			// switched off: that is exactly how a deployment sells limits to one
+			// customer, and it is why the override is checked before Enabled().
+			if !limiter.Enabled() && !hasBudget {
+				next.ServeHTTP(w, r)
 				return
 			}
-			next.ServeHTTP(w, r)
+			var (
+				ok    bool
+				retry time.Duration
+			)
+			if over, canOverride := limiter.(security.BudgetedLimiter); canOverride && hasBudget {
+				ok, retry = over.AllowWith(r.Context(), rateLimitKey(r), budget.rps, budget.burst)
+			} else {
+				ok, retry = limiter.Allow(r.Context(), rateLimitKey(r))
+			}
+			if ok {
+				next.ServeHTTP(w, r)
+				return
+			}
+			if m != nil {
+				m.RateLimited.Inc()
+				if hasBudget {
+					m.PerKeyRateLimited.Inc()
+				}
+			}
+			setRetryAfter(w, int64(retry.Seconds()))
+			writeError(w, r, ErrRateLimited)
 		})
 	}
 }
@@ -295,6 +338,10 @@ func (s *Server) authenticate(r *http.Request, bodyKey string) error {
 
 // APIKeyContextMiddleware puts the validated key identity into the request
 // context so usage counters never fall back to "anonymous".
+//
+// It also carries the key's own rate limit, which is a field of the record it just
+// read: authenticating and then looking the record up again in the limiter would be
+// two snapshot lookups per request for one answer.
 func APIKeyContextMiddleware(auth *security.Authenticator, store *security.KeyStore) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -303,6 +350,10 @@ func APIKeyContextMiddleware(auth *security.Authenticator, store *security.KeySt
 			// anonymous caller must not slip past the handlers that check.
 			enforced := (auth != nil && auth.Enabled()) || store != nil
 			key := ""
+			var (
+				limit    keyRateLimit
+				hasLimit bool
+			)
 			switch {
 			case !enforced:
 				key = "anonymous"
@@ -311,15 +362,24 @@ func APIKeyContextMiddleware(auth *security.Authenticator, store *security.KeySt
 					switch {
 					case auth != nil && auth.Enabled() && auth.Check(token):
 						key = token
-					case store != nil && store.Valid(r.Context(), token):
-						key = token
+					case store != nil:
+						if rec, ok := store.Lookup(r.Context(), token); ok {
+							key = token
+							if rec.RateLimitRPS > 0 {
+								limit, hasLimit = keyRateLimit{rps: rec.RateLimitRPS, burst: rec.RateLimitBurst}, true
+							}
+						}
 					}
 				}
 			}
+			ctx := r.Context()
 			if key != "" {
-				r = r.WithContext(WithAPIKey(r.Context(), key))
+				ctx = WithAPIKey(ctx, key)
 			}
-			next.ServeHTTP(w, r)
+			if hasLimit {
+				ctx = withAPIKeyRateLimit(ctx, limit.rps, limit.burst)
+			}
+			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
 }

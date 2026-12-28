@@ -43,10 +43,12 @@ func TestPostgresKeyBackendRoundTrip(t *testing.T) {
 
 	created := time.Date(2026, 5, 1, 10, 0, 0, 0, time.UTC)
 	rec := KeyRecord{
-		ID:          "0123456789abcdef",
-		Label:       "acme-prod",
-		CreatedAt:   created,
-		CreditLimit: 250,
+		ID:             "0123456789abcdef",
+		Label:          "acme-prod",
+		CreatedAt:      created,
+		CreditLimit:    250,
+		RateLimitRPS:   2.5,
+		RateLimitBurst: 10,
 	}
 	if err := b.Save(ctx, rec); err != nil {
 		t.Fatalf("save: %v", err)
@@ -63,6 +65,11 @@ func TestPostgresKeyBackendRoundTrip(t *testing.T) {
 	if got.Label != "acme-prod" || got.CreditLimit != 250 {
 		t.Fatalf("loaded %+v, want the saved label and limit", got)
 	}
+	// The per-key rate limit is a column, so the round trip is the only place a wrong
+	// column type or a forgotten scan target shows up.
+	if got.RateLimitRPS != 2.5 || got.RateLimitBurst != 10 {
+		t.Fatalf("loaded rate limit %v/%d, want 2.5/10", got.RateLimitRPS, got.RateLimitBurst)
+	}
 	if !got.CreatedAt.Equal(created) {
 		t.Fatalf("created_at = %s, want %s", got.CreatedAt, created)
 	}
@@ -72,6 +79,54 @@ func TestPostgresKeyBackendRoundTrip(t *testing.T) {
 	}
 	if got.Revoked {
 		t.Fatal("a fresh record is revoked")
+	}
+}
+
+// TestPostgresKeyBackendMigratesAnOlderTable is the "do not break existing DBs" half
+// of adding the two columns: a table created before per-key rate limits existed must
+// gain them on the next start, keep its rows, and read them back as "inherit".
+func TestPostgresKeyBackendMigratesAnOlderTable(t *testing.T) {
+	b := postgresForTest(t)
+	ctx := context.Background()
+
+	old := KeyRecord{
+		ID: "aaaabbbbccccdddd", Label: "legacy", CreatedAt: time.Now().UTC(), CreditLimit: 42,
+		RateLimitRPS: 3, RateLimitBurst: 7,
+	}
+	if err := b.Save(ctx, old); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+
+	// Drop the columns: that is exactly the shape of a database whose api_keys table
+	// was created by an older release.
+	if _, err := b.db.ExecContext(ctx,
+		"ALTER TABLE "+keyTable+" DROP COLUMN rate_limit_rps, DROP COLUMN rate_limit_burst"); err != nil {
+		t.Fatalf("drop columns: %v", err)
+	}
+
+	// Two migrations, because the ALTER runs on every start and must stay idempotent.
+	for i := 0; i < 2; i++ {
+		if err := b.migrate(ctx); err != nil {
+			t.Fatalf("migrate %d: %v", i+1, err)
+		}
+	}
+
+	got := mustLoadOne(t, b, old.ID)
+	if got.Label != "legacy" || got.CreditLimit != 42 {
+		t.Fatalf("the migration lost the existing row: %+v", got)
+	}
+	if got.RateLimitRPS != 0 || got.RateLimitBurst != 0 {
+		t.Fatalf("a migrated row reads %v/%d, want 0/0 (inherit the service budget)",
+			got.RateLimitRPS, got.RateLimitBurst)
+	}
+
+	// And the new columns are usable afterwards.
+	got.RateLimitRPS, got.RateLimitBurst = 1.5, 3
+	if err := b.Save(ctx, got); err != nil {
+		t.Fatalf("save after migration: %v", err)
+	}
+	if reread := mustLoadOne(t, b, old.ID); reread.RateLimitRPS != 1.5 || reread.RateLimitBurst != 3 {
+		t.Fatalf("re-read %v/%d, want 1.5/3", reread.RateLimitRPS, reread.RateLimitBurst)
 	}
 }
 

@@ -42,8 +42,15 @@ CREATE TABLE IF NOT EXISTS ` + keyTable + ` (
     last_seen    timestamptz,
     revoked      boolean     NOT NULL DEFAULT false,
     revoked_at   timestamptz,
-    credit_limit bigint      NOT NULL DEFAULT 0
+    credit_limit bigint      NOT NULL DEFAULT 0,
+    rate_limit_rps   double precision NOT NULL DEFAULT 0,
+    rate_limit_burst integer          NOT NULL DEFAULT 0
 );
+-- A table created before per-key rate limits existed has neither column. ALTER ...
+-- ADD COLUMN IF NOT EXISTS is what keeps this file's "run it on every start" model
+-- working for those databases without introducing a migration tool.
+ALTER TABLE ` + keyTable + ` ADD COLUMN IF NOT EXISTS rate_limit_rps double precision NOT NULL DEFAULT 0;
+ALTER TABLE ` + keyTable + ` ADD COLUMN IF NOT EXISTS rate_limit_burst integer NOT NULL DEFAULT 0;
 -- "Which keys are live" is the query an operator runs, and revoked rows are kept for
 -- the history, so the index is partial.
 CREATE INDEX IF NOT EXISTS api_keys_live_idx ON ` + keyTable + ` (id) WHERE NOT revoked;
@@ -101,7 +108,8 @@ func (b *PostgresKeyBackend) migrate(ctx context.Context) error {
 // and the caller decides what to do with it.
 func (b *PostgresKeyBackend) Load(ctx context.Context) (map[string]KeyRecord, error) {
 	rows, err := b.db.QueryContext(ctx, `
-		SELECT id, label, created_at, last_seen, revoked, revoked_at, credit_limit
+		SELECT id, label, created_at, last_seen, revoked, revoked_at, credit_limit,
+		       rate_limit_rps, rate_limit_burst
 		FROM `+keyTable)
 	if err != nil {
 		return nil, err
@@ -115,7 +123,8 @@ func (b *PostgresKeyBackend) Load(ctx context.Context) (map[string]KeyRecord, er
 			lastSeen  sql.NullTime
 			revokedAt sql.NullTime
 		)
-		if err := rows.Scan(&rec.ID, &rec.Label, &rec.CreatedAt, &lastSeen, &rec.Revoked, &revokedAt, &rec.CreditLimit); err != nil {
+		if err := rows.Scan(&rec.ID, &rec.Label, &rec.CreatedAt, &lastSeen, &rec.Revoked, &revokedAt,
+			&rec.CreditLimit, &rec.RateLimitRPS, &rec.RateLimitBurst); err != nil {
 			return nil, err
 		}
 		if lastSeen.Valid {
@@ -142,16 +151,20 @@ func (b *PostgresKeyBackend) Save(ctx context.Context, rec KeyRecord) error {
 		return errors.New("postgres key store: empty id")
 	}
 	_, err := b.db.ExecContext(ctx, `
-		INSERT INTO `+keyTable+` (id, label, created_at, last_seen, revoked, revoked_at, credit_limit)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)
+		INSERT INTO `+keyTable+` (id, label, created_at, last_seen, revoked, revoked_at, credit_limit,
+		                          rate_limit_rps, rate_limit_burst)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 		ON CONFLICT (id) DO UPDATE SET
 			label        = EXCLUDED.label,
 			created_at   = EXCLUDED.created_at,
 			last_seen    = EXCLUDED.last_seen,
 			revoked      = EXCLUDED.revoked,
 			revoked_at   = EXCLUDED.revoked_at,
-			credit_limit = EXCLUDED.credit_limit`,
-		rec.ID, rec.Label, truncMicro(rec.CreatedAt), nullTime(rec.LastSeen), rec.Revoked, nullTime(rec.RevokedAt), rec.CreditLimit)
+			credit_limit = EXCLUDED.credit_limit,
+			rate_limit_rps   = EXCLUDED.rate_limit_rps,
+			rate_limit_burst = EXCLUDED.rate_limit_burst`,
+		rec.ID, rec.Label, truncMicro(rec.CreatedAt), nullTime(rec.LastSeen), rec.Revoked, nullTime(rec.RevokedAt),
+		rec.CreditLimit, rec.RateLimitRPS, rec.RateLimitBurst)
 	return err
 }
 

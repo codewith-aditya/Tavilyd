@@ -47,8 +47,27 @@ type Limiter interface {
 	Allow(ctx context.Context, key string) (bool, time.Duration)
 }
 
-// Compile-time proof that the local limiter satisfies the interface.
-var _ Limiter = (*RateLimiter)(nil)
+// BudgetedLimiter is a Limiter that can also enforce a rate limit the key carries
+// itself, chosen at key creation and stored on the key record.
+//
+// The override is passed per call rather than configured on the limiter because it
+// belongs to the credential, not the process: the middleware reads it from the key
+// record it has already authenticated. It is a separate interface so a Limiter that
+// does not implement it keeps working unchanged - such a deployment simply enforces
+// the service-wide budget for every key.
+type BudgetedLimiter interface {
+	Limiter
+	// AllowWith consumes one token for key from a bucket shaped by rps/burst. A zero
+	// rps or burst means "use the limiter's service-wide value".
+	AllowWith(ctx context.Context, key string, rps float64, burst int) (bool, time.Duration)
+}
+
+// Compile-time proof that both backends can enforce a per-key budget.
+var (
+	_ Limiter         = (*RateLimiter)(nil)
+	_ BudgetedLimiter = (*RateLimiter)(nil)
+	_ BudgetedLimiter = (*RedisLimiter)(nil)
+)
 
 // rateLimitScript is the whole algorithm, executed atomically inside Redis.
 //
@@ -99,11 +118,14 @@ return {allowed, retry, math.floor(tokens)}
 `
 
 // RedisLimiter is a token bucket shared by every replica.
+//
+// There is no bucket TTL field: a bucket's lifetime follows the rate it was created
+// with, and a per-key override can differ from the service-wide rate, so the expiry
+// is derived per call from the rps/burst actually used.
 type RedisLimiter struct {
 	rdb   *redis.Client
 	rps   float64
 	burst int
-	ttl   time.Duration
 	log   *slog.Logger
 	now   func() time.Time
 
@@ -155,7 +177,6 @@ func NewRedisLimiter(redisURL string, rps float64, burst int, log *slog.Logger) 
 		rdb:   redis.NewClient(opts),
 		rps:   rps,
 		burst: burst,
-		ttl:   bucketTTL(rps, burst),
 		log:   log,
 		now:   time.Now,
 	}, nil
@@ -182,7 +203,36 @@ func (l *RedisLimiter) Enabled() bool { return l != nil && l.rps > 0 }
 
 // Allow consumes one token for key from the shared bucket.
 func (l *RedisLimiter) Allow(ctx context.Context, key string) (bool, time.Duration) {
-	if !l.Enabled() {
+	// A nil limiter is the "no bucket" configuration: reading its fields would panic
+	// on a typed-nil interface, which tests and shutdown paths both produce.
+	if l == nil {
+		return true, 0
+	}
+	return l.allow(ctx, key, l.rps, l.burst)
+}
+
+// AllowWith consumes one token for key from a shared bucket shaped by the key's own
+// rate limit.
+//
+// The bucket key is still the caller identity, so the override changes the shape of
+// that caller's bucket and nothing else: two keys with different limits are two
+// hashes in Redis and cannot spend each other's tokens.
+func (l *RedisLimiter) AllowWith(ctx context.Context, key string, rps float64, burst int) (bool, time.Duration) {
+	if l == nil {
+		return true, 0
+	}
+	if rps <= 0 {
+		rps = l.rps
+	}
+	if burst < 1 {
+		burst = l.burst
+	}
+	return l.allow(ctx, key, rps, burst)
+}
+
+// allow is one script evaluation against the bucket named by key.
+func (l *RedisLimiter) allow(ctx context.Context, key string, rps float64, burst int) (bool, time.Duration) {
+	if l == nil || rps <= 0 {
 		return true, 0
 	}
 	now := l.now()
@@ -201,7 +251,7 @@ func (l *RedisLimiter) Allow(ctx context.Context, key string) (bool, time.Durati
 	defer cancel()
 	res, err := l.rdb.Eval(evalCtx, rateLimitScript,
 		[]string{redisLimitKey(key)},
-		l.burst, l.rps, now.UnixMilli(), l.ttl.Milliseconds(),
+		burst, rps, now.UnixMilli(), bucketTTL(rps, burst).Milliseconds(),
 	).Slice()
 	if err != nil {
 		l.markDown(err)

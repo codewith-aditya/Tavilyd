@@ -35,6 +35,11 @@ type createKeyRequest struct {
 	// CreditLimit is reserved for the per-key quota override that ships with
 	// billing. 0 keeps the service-wide limit.
 	CreditLimit int64 `json:"credit_limit,omitempty"`
+	// RateLimitRPS and RateLimitBurst give the key a token bucket of its own instead
+	// of the service-wide RATE_LIMIT_RPS/RATE_LIMIT_BURST. 0 inherits, so a client
+	// that does not know these fields keeps working unchanged.
+	RateLimitRPS   float64 `json:"rate_limit_rps,omitempty"`
+	RateLimitBurst int     `json:"rate_limit_burst,omitempty"`
 }
 
 // keyView is one record as the API shows it. The secret is absent by
@@ -47,6 +52,11 @@ type keyView struct {
 	Revoked     bool   `json:"revoked,omitempty"`
 	RevokedAt   string `json:"revoked_at,omitempty"`
 	CreditLimit int64  `json:"credit_limit,omitempty"`
+	// RateLimitRPS and RateLimitBurst are the key's own budget. They are omitted for
+	// a key that inherits the service-wide values, so the field being present means
+	// "this key is limited differently from the rest".
+	RateLimitRPS   float64 `json:"rate_limit_rps,omitempty"`
+	RateLimitBurst int     `json:"rate_limit_burst,omitempty"`
 }
 
 // createKeyResponse is the single moment a plaintext key exists in a response.
@@ -55,6 +65,10 @@ type createKeyResponse struct {
 	Key       string `json:"key"`
 	Label     string `json:"label"`
 	CreatedAt string `json:"created_at"`
+	// RateLimitRPS and RateLimitBurst echo the override that was stored, so the
+	// caller does not have to call GET /keys to know what it just bought.
+	RateLimitRPS   float64 `json:"rate_limit_rps,omitempty"`
+	RateLimitBurst int     `json:"rate_limit_burst,omitempty"`
 	// Note reminds the reader that the value is not recoverable. It costs one
 	// field and saves a support conversation.
 	Note string `json:"note"`
@@ -114,24 +128,35 @@ func (s *Server) HandleCreateKey(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, Errorf(http.StatusBadRequest, "credit_limit must be >= 0"))
 		return
 	}
+	// Validated here as well as in the store: a bad body must be a 400 even when the
+	// key store happens to be down, and the message names the two fields a caller got
+	// wrong instead of the whole record.
+	limit := security.KeyRateLimit{RPS: req.RateLimitRPS, Burst: req.RateLimitBurst}
+	if err := limit.Validate(); err != nil {
+		writeError(w, r, Errorf(http.StatusBadRequest, "%s", keyInvalidMessage(err)))
+		return
+	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 	defer cancel()
 
-	token, rec, err := s.keyStore.Create(ctx, label, req.CreditLimit)
+	token, rec, err := s.keyStore.CreateWithRateLimit(ctx, label, req.CreditLimit, limit)
 	if err != nil {
 		s.writeKeyStoreError(w, r, err)
 		return
 	}
 	observability.FromContext(r.Context()).Info("api key issued",
-		"key_id", rec.ID, "label", rec.Label, "admin", true)
+		"key_id", rec.ID, "label", rec.Label, "rate_limit_rps", rec.RateLimitRPS,
+		"rate_limit_burst", rec.RateLimitBurst, "admin", true)
 
 	writeJSON(w, http.StatusCreated, createKeyResponse{
-		ID:        rec.ID,
-		Key:       token,
-		Label:     rec.Label,
-		CreatedAt: rec.CreatedAt.Format(time.RFC3339),
-		Note:      "store this now: only its fingerprint is kept, so it cannot be shown again",
+		ID:             rec.ID,
+		Key:            token,
+		Label:          rec.Label,
+		CreatedAt:      rec.CreatedAt.Format(time.RFC3339),
+		RateLimitRPS:   rec.RateLimitRPS,
+		RateLimitBurst: rec.RateLimitBurst,
+		Note:           "store this now: only its fingerprint is kept, so it cannot be shown again",
 	})
 }
 
@@ -157,11 +182,13 @@ func (s *Server) HandleListKeys(w http.ResponseWriter, r *http.Request) {
 	views := make([]keyView, 0, len(recs))
 	for _, rec := range recs {
 		view := keyView{
-			ID:          rec.ID,
-			Label:       rec.Label,
-			CreatedAt:   rec.CreatedAt.Format(time.RFC3339),
-			Revoked:     rec.Revoked,
-			CreditLimit: rec.CreditLimit,
+			ID:             rec.ID,
+			Label:          rec.Label,
+			CreatedAt:      rec.CreatedAt.Format(time.RFC3339),
+			Revoked:        rec.Revoked,
+			CreditLimit:    rec.CreditLimit,
+			RateLimitRPS:   rec.RateLimitRPS,
+			RateLimitBurst: rec.RateLimitBurst,
 		}
 		if !rec.LastSeen.IsZero() {
 			view.LastSeen = rec.LastSeen.Format(time.RFC3339)

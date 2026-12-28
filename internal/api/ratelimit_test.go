@@ -10,6 +10,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -152,5 +153,108 @@ func TestSetRetryAfterNeverZero(t *testing.T) {
 		if got := rec.Header().Get("Retry-After"); got != tc.want {
 			t.Fatalf("setRetryAfter(%d) = %q, want %q", tc.in, got, tc.want)
 		}
+	}
+}
+
+// budgetStub is a Limiter that also accepts a per-key budget, so the middleware's
+// hand-off can be asserted without a real bucket in the way.
+type budgetStub struct {
+	stubLimiter
+	mu       sync.Mutex
+	override []string
+}
+
+func (b *budgetStub) AllowWith(ctx context.Context, key string, rps float64, burst int) (bool, time.Duration) {
+	b.mu.Lock()
+	b.override = append(b.override, fmt.Sprintf("%s:%g:%d", key, rps, burst))
+	b.mu.Unlock()
+	// Its own verdict rather than stubLimiter.Allow, which answers "allowed" while the
+	// limiter is disabled: a per-key budget is enforced precisely in that state.
+	return b.allow, 0
+}
+
+func (b *budgetStub) lastOverride() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(b.override) == 0 {
+		return ""
+	}
+	return b.override[len(b.override)-1]
+}
+
+// serveLimitedWithBudget runs one request whose verified credential came with a
+// per-key rate limit, the way APIKeyContextMiddleware sets it up.
+func serveLimitedWithBudget(t *testing.T, limiter security.Limiter, rps float64, burst int) *httptest.ResponseRecorder {
+	t.Helper()
+	handler := RateLimitMiddleware(limiter, nil)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	req := httptest.NewRequest(http.MethodPost, "/search", nil)
+	ctx := WithAPIKey(req.Context(), "key-budget")
+	req = req.WithContext(withAPIKeyRateLimit(ctx, rps, burst))
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	return rec
+}
+
+// TestRateLimitMiddlewareUsesTheKeyBudget is the integration decision: the override
+// travels in the request context, a limiter that understands it is asked with the key's
+// numbers, and one that does not keeps working - that deployment simply enforces the
+// service-wide budget for every key, which is what it did before this feature.
+func TestRateLimitMiddlewareUsesTheKeyBudget(t *testing.T) {
+	cases := []struct {
+		name string
+		// limiter is built by the case, because two of them are different types.
+		budgeted bool
+		enabled  bool
+		allow    bool
+		rps      float64
+		burst    int
+		wantCode int
+		// wantOverride is the AllowWith argument the middleware had to use.
+		wantOverride string
+	}{
+		{
+			name: "override reaches the budgeted limiter", budgeted: true, enabled: true, allow: true,
+			rps: 2, burst: 2, wantCode: http.StatusOK, wantOverride: ":2:2",
+		},
+		{
+			name: "a refused override is a 429", budgeted: true, enabled: true, allow: false,
+			rps: 2, burst: 2, wantCode: http.StatusTooManyRequests, wantOverride: ":2:2",
+		},
+		{
+			// RATE_LIMIT_RPS=0 with a key that has its own limit: the override is the
+			// only reason this request is limited at all.
+			name: "override applies while the service limiter is off", budgeted: true, enabled: false, allow: false,
+			rps: 5, burst: 1, wantCode: http.StatusTooManyRequests, wantOverride: ":5:1",
+		},
+		{
+			name: "a limiter without budget support still limits", budgeted: false, enabled: true, allow: false,
+			rps: 2, burst: 2, wantCode: http.StatusTooManyRequests,
+		},
+		{
+			name: "a limiter without budget support and no service budget allows", budgeted: false, enabled: false, allow: false,
+			rps: 2, burst: 2, wantCode: http.StatusOK,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var limiter security.Limiter = &stubLimiter{enabled: tc.enabled, allow: tc.allow}
+			stub := &budgetStub{stubLimiter: stubLimiter{enabled: tc.enabled, allow: tc.allow}}
+			if tc.budgeted {
+				limiter = stub
+			}
+			rec := serveLimitedWithBudget(t, limiter, tc.rps, tc.burst)
+			if rec.Code != tc.wantCode {
+				t.Fatalf("status = %d, want %d; body %s", rec.Code, tc.wantCode, rec.Body.String())
+			}
+			if tc.wantOverride == "" {
+				return
+			}
+			got := stub.lastOverride()
+			if !strings.HasSuffix(got, tc.wantOverride) {
+				t.Fatalf("AllowWith was called with %q, want the key's own %q suffix", got, tc.wantOverride)
+			}
+		})
 	}
 }

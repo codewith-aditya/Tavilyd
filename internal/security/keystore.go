@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"sort"
 	"strings"
 	"sync"
@@ -60,6 +61,62 @@ type KeyRecord struct {
 	// CreditLimit is reserved for the per-key quota override that lands with the
 	// billing work. 0 means "fall back to the service-wide limit".
 	CreditLimit int64 `json:"credit_limit,omitempty"`
+	// RateLimitRPS and RateLimitBurst give this key a token bucket of its own.
+	// 0 in either field means "inherit RATE_LIMIT_RPS / RATE_LIMIT_BURST", which
+	// is what every record written before this feature has, so an old record
+	// cannot be read as "unlimited".
+	RateLimitRPS   float64 `json:"rate_limit_rps,omitempty"`
+	RateLimitBurst int     `json:"rate_limit_burst,omitempty"`
+}
+
+// Bounds on a per-key override.
+//
+// The floor is 0.1 rps (one request every ten seconds), which is what a trial or a
+// per-customer batch key is actually issued with, and the ceiling is far above what
+// one deployment serves, so a mistake is a 400 rather than a key nobody can use.
+const (
+	MinKeyRateLimitRPS   = 0.1
+	MaxKeyRateLimitRPS   = 1000.0
+	MinKeyRateLimitBurst = 1
+	MaxKeyRateLimitBurst = 10000
+)
+
+// KeyRateLimit is the per-key token bucket recorded when a key is issued.
+//
+// The zero value means "no override": the key is limited by the service-wide
+// RATE_LIMIT_RPS/RATE_LIMIT_BURST like every other key. RPS > 0 with Burst == 0
+// keeps the service-wide burst, so a caller who only cares about the sustained rate
+// does not have to know the deployment's burst size.
+type KeyRateLimit struct {
+	// RPS is the sustained refill rate, in requests per second.
+	RPS float64
+	// Burst is the bucket size. 0 inherits the service-wide burst.
+	Burst int
+}
+
+// Validate reports why a per-key budget cannot be stored, wrapped in ErrKeyInvalid
+// so both the HTTP layer and any other caller answer 400 by type.
+//
+// It lives here, not in the handler, because a limit that cannot be enforced is a
+// bad record: the store is the last place that can refuse to write it.
+func (l KeyRateLimit) Validate() error {
+	// NaN and Inf survive the range comparisons below, and both would produce a
+	// bucket that never refills. JSON cannot encode them, so this is for Go callers.
+	if math.IsNaN(l.RPS) || math.IsInf(l.RPS, 0) ||
+		l.RPS < 0 || (l.RPS > 0 && l.RPS < MinKeyRateLimitRPS) || l.RPS > MaxKeyRateLimitRPS {
+		return fmt.Errorf("%w: rate_limit_rps must be between %g and %g",
+			ErrKeyInvalid, MinKeyRateLimitRPS, MaxKeyRateLimitRPS)
+	}
+	if l.Burst < 0 || l.Burst > MaxKeyRateLimitBurst {
+		return fmt.Errorf("%w: rate_limit_burst must be between %d and %d",
+			ErrKeyInvalid, MinKeyRateLimitBurst, MaxKeyRateLimitBurst)
+	}
+	// A burst without a rate is not an override: the key would keep the
+	// service-wide rate, and silently ignoring half a request is worse than a 400.
+	if l.RPS <= 0 && l.Burst > 0 {
+		return fmt.Errorf("%w: rate_limit_burst requires rate_limit_rps", ErrKeyInvalid)
+	}
+	return nil
 }
 
 const (
@@ -219,18 +276,32 @@ func (s *KeyStore) Close() error {
 	return nil
 }
 
-// Create issues a new key and returns the plaintext token alongside the record.
+// Create issues a new key with the service-wide rate limit and quota, and returns
+// the plaintext token alongside the record.
 //
 // The token is returned exactly once, here. Nothing else in the service can
 // recover it: only its fingerprint is stored, which is why losing the response
 // means revoking the key and issuing another. That is intentional.
 func (s *KeyStore) Create(ctx context.Context, label string, creditLimit int64) (string, KeyRecord, error) {
+	return s.CreateWithRateLimit(ctx, label, creditLimit, KeyRateLimit{})
+}
+
+// CreateWithRateLimit is Create for a key that carries its own token bucket.
+//
+// It is a separate method rather than a wider Create so the callers that do not care
+// about overrides - tests, bootstrap tooling - keep compiling against the same three
+// arguments, and so reading a call site says whether the key has a budget of its
+// own.
+func (s *KeyStore) CreateWithRateLimit(ctx context.Context, label string, creditLimit int64, limit KeyRateLimit) (string, KeyRecord, error) {
 	if s == nil || s.backend == nil {
 		return "", KeyRecord{}, ErrKeyStoreUnavailable
 	}
 	label = strings.TrimSpace(label)
 	if label == "" {
 		return "", KeyRecord{}, fmt.Errorf("%w: label is required", ErrKeyInvalid)
+	}
+	if err := limit.Validate(); err != nil {
+		return "", KeyRecord{}, err
 	}
 
 	current, err := s.recordsAuthoritative(ctx)
@@ -246,10 +317,12 @@ func (s *KeyStore) Create(ctx context.Context, label string, creditLimit int64) 
 		return "", KeyRecord{}, fmt.Errorf("generate key: %w", err)
 	}
 	rec := KeyRecord{
-		ID:          Fingerprint(token),
-		Label:       label,
-		CreatedAt:   nowStamp(),
-		CreditLimit: creditLimit,
+		ID:             Fingerprint(token),
+		Label:          label,
+		CreatedAt:      nowStamp(),
+		CreditLimit:    creditLimit,
+		RateLimitRPS:   limit.RPS,
+		RateLimitBurst: limit.Burst,
 	}
 	if err := s.backend.Save(ctx, rec); err != nil {
 		return "", KeyRecord{}, fmt.Errorf("%w: %w", ErrKeyStoreUnavailable, err)
@@ -269,7 +342,8 @@ func (s *KeyStore) Create(ctx context.Context, label string, creditLimit int64) 
 	// path, and /health must keep reporting a failing Load instead of clearing the
 	// flag because someone happened to create a key.
 	if s.log != nil {
-		s.log.Info("api key created", "key_id", rec.ID, "label", rec.Label)
+		s.log.Info("api key created", "key_id", rec.ID, "label", rec.Label,
+			"rate_limit_rps", rec.RateLimitRPS, "rate_limit_burst", rec.RateLimitBurst)
 	}
 	return token, rec, nil
 }
@@ -333,24 +407,35 @@ func (s *KeyStore) Revoke(ctx context.Context, id string) (KeyRecord, error) {
 	return rec, nil
 }
 
+// Lookup returns the record behind a live token, and whether the token belongs to
+// one at all.
+//
+// Valid is this without the record. Authentication needs the record, because the
+// per-key rate limit is a field on it: reading it through Valid and then again
+// through a second method would cost two snapshot lookups on every request.
+func (s *KeyStore) Lookup(ctx context.Context, token string) (KeyRecord, bool) {
+	if s == nil || s.backend == nil || token == "" {
+		return KeyRecord{}, false
+	}
+	recs, err := s.records(ctx)
+	if err != nil {
+		return KeyRecord{}, false
+	}
+	rec, ok := recs[Fingerprint(token)]
+	if !ok || rec.Revoked {
+		return KeyRecord{}, false
+	}
+	s.touch(rec)
+	return rec, true
+}
+
 // Valid reports whether a presented token belongs to a live managed key.
 //
 // The lookup is a map hit on a hash of the token, so a caller learns nothing from
 // timing and an unknown token costs one SHA-256.
 func (s *KeyStore) Valid(ctx context.Context, token string) bool {
-	if s == nil || s.backend == nil || token == "" {
-		return false
-	}
-	recs, err := s.records(ctx)
-	if err != nil {
-		return false
-	}
-	rec, ok := recs[Fingerprint(token)]
-	if !ok || rec.Revoked {
-		return false
-	}
-	s.touch(rec)
-	return true
+	_, ok := s.Lookup(ctx, token)
+	return ok
 }
 
 // touch records LastSeen at most once per lastSeenResolution per key. It runs in

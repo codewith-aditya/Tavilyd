@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/astralabs/tavilyd/internal/config"
+	"github.com/astralabs/tavilyd/internal/observability"
 	"github.com/astralabs/tavilyd/internal/security"
 )
 
@@ -106,10 +107,12 @@ func (b *fakeKeyBackend) awaitSaves(t *testing.T, n int) {
 
 // keyServerOpts describes one system under test; zero values are the defaults.
 type keyServerOpts struct {
-	backend       *fakeKeyBackend // shared when a test needs a second replica
-	cacheTTL      time.Duration   // the documented worst-case revocation window
-	maxKeys       int             // store cap, revoked records included
-	bootstrapKeys []string        // API_KEY environment keys; nil disables them
+	backend       *fakeKeyBackend  // shared when a test needs a second replica
+	cacheTTL      time.Duration    // the documented worst-case revocation window
+	maxKeys       int              // store cap, revoked records included
+	bootstrapKeys []string         // API_KEY environment keys; nil disables them
+	limiter       security.Limiter // token bucket; nil means "not limited at all"
+	metrics       *observability.Metrics
 }
 
 // keyServer is the system under test plus the pieces a test asserts on.
@@ -129,13 +132,15 @@ func newKeyServer(t *testing.T, o keyServerOpts) *keyServer {
 		MaxKeys:  cmp.Or(o.maxKeys, 500),
 	}, keyLog)
 	srv := NewServer(Deps{
-		Config: keyTestCfg,
-		Log:    keyLog,
+		Config:  keyTestCfg,
+		Log:     keyLog,
+		Metrics: o.metrics,
 		// NewAuthenticator(nil) is the "no API_KEY configured" authenticator:
 		// Enabled() is false, so only managed keys can authenticate.
 		Auth:      security.NewAuthenticator(o.bootstrapKeys),
 		AdminAuth: security.NewAuthenticator([]string{keyAdminSecret}),
 		KeyStore:  store,
+		Limiter:   o.limiter,
 	})
 	return &keyServer{srv: srv, handler: srv.Router(), store: store, backend: backend}
 }

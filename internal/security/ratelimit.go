@@ -23,6 +23,11 @@ type RateLimiter struct {
 type bucket struct {
 	limiter  *rate.Limiter
 	lastSeen time.Time
+	// limit and burst are what the bucket was built with, so a key whose override
+	// differs from the service-wide values gets a bucket of its own shape and a
+	// changed override replaces it instead of being silently ignored.
+	limit rate.Limit
+	burst int
 }
 
 // NewRateLimiter builds a limiter; rps <= 0 disables limiting (Allow always
@@ -45,20 +50,42 @@ func NewRateLimiter(rps float64, burst int, ttl time.Duration) *RateLimiter {
 // Enabled reports whether limiting is active.
 func (r *RateLimiter) Enabled() bool { return r != nil && r.limit > 0 }
 
-// Allow consumes one token for key. When refused it returns a Retry-After hint.
+// Allow consumes one token for key using the service-wide budget.
 //
 // The context is accepted and ignored: this bucket lives in memory, so there is
 // nothing that can block. The parameter exists because the shared Redis limiter
 // implements the same interface and does need it.
 func (r *RateLimiter) Allow(_ context.Context, key string) (bool, time.Duration) {
-	if !r.Enabled() {
+	return r.allow(key, r.limit, r.burst)
+}
+
+// AllowWith consumes one token for key from a bucket built from the key's own
+// rate limit, which is what POST /keys records.
+//
+// A zero rps or burst means "inherit", so a key issued with only a sustained rate
+// keeps the service-wide burst. The bucket stays keyed by identity, so two keys with
+// different limits never share one and a refusal here cannot spend another key's
+// budget.
+func (r *RateLimiter) AllowWith(_ context.Context, key string, rps float64, burst int) (bool, time.Duration) {
+	if rps <= 0 {
+		return r.allow(key, r.limit, r.burst)
+	}
+	if burst < 1 {
+		burst = r.burst
+	}
+	return r.allow(key, rate.Limit(rps), burst)
+}
+
+// allow is the whole algorithm for one bucket shape.
+func (r *RateLimiter) allow(key string, limit rate.Limit, burst int) (bool, time.Duration) {
+	if r == nil || limit <= 0 {
 		return true, 0
 	}
 	r.mu.Lock()
 	b, ok := r.buckets[key]
 	now := r.now()
-	if !ok {
-		b = &bucket{limiter: rate.NewLimiter(r.limit, r.burst)}
+	if !ok || b.limit != limit || b.burst != burst {
+		b = &bucket{limiter: rate.NewLimiter(limit, burst), limit: limit, burst: burst}
 		r.buckets[key] = b
 	}
 	b.lastSeen = now

@@ -27,6 +27,10 @@ type Metrics struct {
 	RerankBatch   prometheus.Histogram
 	Deps          *prometheus.GaugeVec
 	RateLimited   prometheus.Counter
+	// PerKeyRateLimited counts the refusals decided by a key's own rate limit rather
+	// than the service-wide one. No key_id label on purpose: one series per key would
+	// make the metric cardinality grow with the customer list.
+	PerKeyRateLimited prometheus.Counter
 	// ConcurrencyLimited counts requests refused because the caller already had its
 	// allowed number of crawl/map requests running.
 	ConcurrencyLimited prometheus.Counter
@@ -102,6 +106,10 @@ func NewMetrics() *Metrics {
 		}, []string{"dependency"}),
 		RateLimited: f.NewCounter(prometheus.CounterOpts{
 			Name: "tavilyd_rate_limited_total", Help: "Requests rejected by the rate limiter.",
+		}),
+		PerKeyRateLimited: f.NewCounter(prometheus.CounterOpts{
+			Name: "tavilyd_per_key_rate_limited_total",
+			Help: "Requests rejected by a key's own rate limit (POST /keys rate_limit_rps/rate_limit_burst).",
 		}),
 		ConcurrencyLimited: f.NewCounter(prometheus.CounterOpts{
 			Name: "tavilyd_concurrency_limited_total",
