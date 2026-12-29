@@ -11,8 +11,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/astralabs/tavilyd/internal/security"
 )
 
 // TestChromedpSessionIntegration drives a real Chromium through the whole stack:
@@ -89,7 +87,7 @@ location.href = "http://localhost:`+serverPort(baseURL)+`/leak";
 	// The guard allows private addresses only because the fixture lives on
 	// loopback; the same guard without that flag is what refuses them in
 	// production (see ssrf_test.go).
-	guard := security.NewGuard(true, 2*time.Second)
+	guard := loopbackGuard()
 	caps := Caps{
 		MaxSteps:     8,
 		Budget:       30 * time.Second,

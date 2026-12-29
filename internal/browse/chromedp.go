@@ -140,7 +140,9 @@ func (s *chromedpSession) Open(ctx context.Context, rawURL string) (Observation,
 	if err := s.pol.Seed(rawURL); err != nil {
 		return Observation{}, err
 	}
-	s.takeBlocked() // a denial from an earlier step must not be returned now
+	// A denial from an earlier step must not be returned now; the one this step
+	// raises is collected below.
+	_ = s.takeBlocked()
 	runCtx, cancel := s.runCtx(ctx)
 	defer cancel()
 
@@ -176,7 +178,7 @@ func (s *chromedpSession) Click(ctx context.Context, selector string) (Observati
 	if selector == "" {
 		return Observation{}, errNoSelector
 	}
-	s.takeBlocked()
+	_ = s.takeBlocked() // drop a denial left over from an earlier step
 	runCtx, cancel := s.runCtx(ctx)
 	defer cancel()
 

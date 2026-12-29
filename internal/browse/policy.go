@@ -225,7 +225,7 @@ func (p *Policy) validateAddress(ctx context.Context, u *url.URL, host string) (
 	target, err := p.guard.ValidateURL(ctx, u.String())
 	if err != nil {
 		if errors.Is(err, security.ErrBlockedAddress) {
-			return nil, fmt.Errorf("%w: %s: %v", ErrSSRF, host, err)
+			return nil, fmt.Errorf("%w: %s: %w", ErrSSRF, host, err)
 		}
 		return nil, fmt.Errorf("browse: resolve %s: %w", host, err)
 	}
@@ -299,7 +299,7 @@ func parseTarget(rawURL string) (*url.URL, string, error) {
 	}
 	u, err := url.Parse(raw)
 	if err != nil {
-		return nil, "", fmt.Errorf("%w: %v", ErrInvalidURL, err)
+		return nil, "", fmt.Errorf("%w: %w", ErrInvalidURL, err)
 	}
 	switch u.Scheme {
 	case "http", "https":
