@@ -224,7 +224,7 @@ startup. Defaults from `internal/config/config.go` plus compose-only vars.
 | `RERANK_DTYPE` | `fp16 (compose)` |
 | `RERANK_MAX_LENGTH` | `512 (compose)` |
 | `SEARXNG_SECRET` | `required by compose (openssl rand -hex 32)` |
-| `TAVILYD_VERSION` | `1.1.1` |
+| `TAVILYD_VERSION` | `1.2.0` |
 | `TAVILY_API_KEY` | `(unset; eval comparison only)` |
 
 ## Key management (managed keys)

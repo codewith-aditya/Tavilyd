@@ -17,10 +17,10 @@ the Tavily SDK.</p>
 </p>
 
 <p align="center">
-  <img alt="go files" src="https://img.shields.io/badge/go_files-69-informational">
-  <img alt="tests" src="https://img.shields.io/badge/test_functions-383-informational">
+  <img alt="go files" src="https://img.shields.io/badge/go_files-86-informational">
+  <img alt="tests" src="https://img.shields.io/badge/test_functions-454-informational">
   <img alt="endpoints" src="https://img.shields.io/badge/routes-19-informational">
-  <img alt="env" src="https://img.shields.io/badge/env_vars-140-informational">
+  <img alt="env" src="https://img.shields.io/badge/env_vars-150-informational">
   <img alt="tavily" src="https://img.shields.io/badge/API-Tavily_compatible-22c55e">
   <img alt="mcp" src="https://img.shields.io/badge/MCP-stdio_%2B_HTTP-6E56CF">
   <a href="https://codewith-aditya.github.io/tavilyd/"><img alt="site" src="https://img.shields.io/badge/site-live-22c55e"></a>

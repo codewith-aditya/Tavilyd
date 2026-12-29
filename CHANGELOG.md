@@ -4,10 +4,11 @@ All notable changes to this project. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow the
 tag this repository was cut from.
 
-## Unreleased
+## 1.2.0 — 2026-12-29
 
-The three P0 roadmap items, plus two follow-ups found while testing them against
-a live model.
+Nine releases' worth of features in one: snapshots, browsing research, guardrails,
+streaming, per-key limits, structured extraction and a real semantic layer. The
+wire remains Tavily-compatible; every addition is a new field or a new opt-in.
 
 ### Added
 
