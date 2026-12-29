@@ -22,7 +22,6 @@ func TestSearchCategoryMapping(t *testing.T) {
 func TestMaxAgeHoursValidation(t *testing.T) {
 	ok := []int{-1, 0, 1, 720}
 	for _, hours := range ok {
-		hours := hours
 		req := SearchRequest{Query: "x", MaxAgeHours: &hours}
 		if _, err := req.Validate(); err != nil {
 			t.Fatalf("max_age_hours=%d rejected: %v", hours, err)
@@ -30,7 +29,6 @@ func TestMaxAgeHoursValidation(t *testing.T) {
 	}
 	bad := []int{-2, 721}
 	for _, hours := range bad {
-		hours := hours
 		req := SearchRequest{Query: "x", MaxAgeHours: &hours}
 		if _, err := req.Validate(); err == nil {
 			t.Fatalf("max_age_hours=%d accepted, want an error", hours)
@@ -41,28 +39,24 @@ func TestMaxAgeHoursValidation(t *testing.T) {
 func TestExtractChunkAndTimeoutLimits(t *testing.T) {
 	urls := []string{"https://example.com"}
 	for _, chunks := range []int{1, 3, 5} {
-		chunks := chunks
 		req := ExtractRequest{URLs: urls, ChunksPerSource: &chunks}
 		if _, err := req.Validate(); err != nil {
 			t.Fatalf("chunks=%d rejected: %v", chunks, err)
 		}
 	}
 	for _, chunks := range []int{0, 6} {
-		chunks := chunks
 		req := ExtractRequest{URLs: urls, ChunksPerSource: &chunks}
 		if _, err := req.Validate(); err == nil {
 			t.Fatalf("chunks=%d accepted, want an error", chunks)
 		}
 	}
 	for _, seconds := range []float64{1, 30, 60} {
-		seconds := seconds
 		req := ExtractRequest{URLs: urls, Timeout: &seconds}
 		if _, err := req.Validate(); err != nil {
 			t.Fatalf("timeout=%v rejected: %v", seconds, err)
 		}
 	}
 	for _, seconds := range []float64{0.5, 61} {
-		seconds := seconds
 		req := ExtractRequest{URLs: urls, Timeout: &seconds}
 		if _, err := req.Validate(); err == nil {
 			t.Fatalf("timeout=%v accepted, want an error", seconds)

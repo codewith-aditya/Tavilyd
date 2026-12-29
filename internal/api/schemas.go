@@ -5,12 +5,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"github.com/astralabs/tavilyd/internal/security"
 	"net/url"
 	"strings"
 	"time"
 
 	"github.com/astralabs/tavilyd/internal/extract"
+	"github.com/astralabs/tavilyd/internal/security"
 )
 
 // FlexibleBool accepts true/false, "true"/"false" and Tavily's

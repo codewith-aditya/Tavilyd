@@ -24,7 +24,7 @@ func TestExtractFlagsPromptInjection(t *testing.T) {
 	env := newTestEnv(t, nil)
 	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		fmt.Fprint(w, injectionPage)
+		_, _ = fmt.Fprint(w, injectionPage)
 	}))
 	defer site.Close()
 
@@ -57,7 +57,7 @@ func TestExtractBlocksInjectionWhenConfigured(t *testing.T) {
 	env := newTestEnv(t, map[string]string{"INJECTION_BLOCK": "on"})
 	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		fmt.Fprint(w, injectionPage)
+		_, _ = fmt.Fprint(w, injectionPage)
 	}))
 	defer site.Close()
 
