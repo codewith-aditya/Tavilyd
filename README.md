@@ -122,7 +122,7 @@ client.search("kubernetes readiness probe", max_results=5)
 
 | Route | What it does |
 |---|---|
-| `POST /search` | Tavily schema: depth, chunks, answer, raw content, images, dates, domains, exact match |
+| `POST /search` | Tavily schema: depth, chunks, answer, raw content, images, dates, domains, exact match; `stream: true` returns the same results as SSE progress |
 | `POST /extract` | URLs → markdown/text, per-URL status, optional query reranking; `format=json` returns a schema-shaped object per URL |
 | `POST /map` | URL discovery: robots, sitemaps, BFS, optional LLM instructions |
 | `POST /crawl` | Bounded BFS with extraction |

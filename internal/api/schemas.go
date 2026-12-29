@@ -142,7 +142,11 @@ type SearchRequest struct {
 	ExactMatch               bool           `json:"exact_match"`
 	IncludeUsage             bool           `json:"include_usage"`
 	SafeSearch               bool           `json:"safe_search"`
-	APIKey                   string         `json:"api_key"`
+	// Stream asks for text/event-stream progress instead of one JSON body:
+	// discovery snippets first, then the ranked results. The final event carries
+	// the same object a non-streaming call would return.
+	Stream bool   `json:"stream"`
+	APIKey string `json:"api_key"`
 }
 
 // ValidatedSearch is the normalized, validated request used by the pipeline.
@@ -173,6 +177,7 @@ type ValidatedSearch struct {
 	ExactMatch               bool
 	IncludeUsage             bool
 	SafeSearch               bool
+	Stream                   bool
 }
 
 // Validate enforces Tavily's documented limits.
@@ -283,7 +288,7 @@ func (r *SearchRequest) Validate() (*ValidatedSearch, error) {
 		IncludeDomains: inc, ExcludeDomains: exc, IncludeDomainsMode: domainsMode,
 		Country: country, Language: language, FilterByLanguage: r.FilterByLanguage,
 		AutoParameters: r.AutoParameters, ExactMatch: r.ExactMatch, IncludeUsage: r.IncludeUsage,
-		SafeSearch: r.SafeSearch,
+		SafeSearch: r.SafeSearch, Stream: r.Stream,
 	}, nil
 }
 

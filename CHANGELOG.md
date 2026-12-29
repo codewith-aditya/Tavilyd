@@ -31,6 +31,14 @@ a live model.
   embedder; the default hashes tokens locally so the layer works without a
   model, and the package comment states that limitation.
 
+- **Streaming search.** `POST /search` with `"stream": true` answers with SSE:
+  a `discovery` stage as soon as the engines reply, a `results` stage after
+  extraction and reranking, an optional `answer`, and a `done` event carrying the
+  ordinary JSON body plus timing and credits. A cache hit short-circuits to
+  `results` with `cached: true`; failures after the headers arrive as an `error`
+  event instead of a truncated body. The pipeline, cache key and billing are
+  unchanged.
+
 ### Changed
 
 - Answers are grounded in the source title, URL and a 1,200-character excerpt

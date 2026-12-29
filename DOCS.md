@@ -397,6 +397,35 @@ with `400`, `401`, `402`, `422`, `429`, `502` or `504`. The `request_id` is the
 same value as the `X-Request-ID` header and the one in the server log, so a
 client can quote it. Unknown request fields are ignored.
 
+### Streaming results
+
+Set `"stream": true` on `POST /search` to receive progress as server-sent events
+instead of one JSON body. The pipeline is unchanged; the stages are simply visible:
+
+| Event | Payload | When |
+|---|---|---|
+| `meta` | `request_id`, `query` | immediately |
+| `stage` | `stage:"discovery"`, `elapsed_ms`, `results[]` | engines answered, pages not fetched yet |
+| `stage` | `stage:"results"`, `elapsed_ms`, `results[]`, `partial` | extraction and reranking finished |
+| `answer` | `answer` or `status:"unavailable"` | only when `include_answer` is set |
+| `done` | `response` (the normal JSON body), `timing`, `cached`, `credits` | last event |
+| `error` | `error`, `request_id` | after headers, when the search fails |
+
+```bash
+curl -N -s -X POST http://localhost:8080/search   -H "Authorization: Bearer $TAVILY_API_KEY"   -H 'Content-Type: application/json'   -d '{"query":"kubernetes readiness probe","max_results":5,"stream":true}'
+```
+
+Notes:
+
+- The first `stage` carries engine snippets, so a client can render something before
+  extraction finishes. Its scores are the engine's, not the reranked ones.
+- A cache hit skips `discovery` and sends `results` with `cached: true`.
+- `stream` is not part of the cache key: a streamed search and a JSON search of the
+  same query share one cache entry.
+- `EventSource` cannot POST a body; use `fetch` with a streaming reader, or a client
+  library that supports POST over SSE.
+- Billing is identical to the JSON path (one credit, two for `advanced`).
+
 ## Exa-compatible facade
 
 `/exa/search` and `/exa/contents` accept Exa's request shapes and return Exa's

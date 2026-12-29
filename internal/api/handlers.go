@@ -185,11 +185,48 @@ type searchPayload struct {
 	Partial     bool               `json:"partial"`
 }
 
+// SearchStage is one progress checkpoint of a streaming search. The payload is
+// the same struct that would be cached, so a client that ignores every stage but
+// the last cannot tell the two transports apart.
+type SearchStage struct {
+	Name    string
+	Payload *searchPayload
+}
+
+// snippetPayload maps discovery hits to the response shape without waiting for a
+// page fetch. Scores are the engine's own; they are not comparable to the final
+// reranked scores, which is why the stream labels the stage.
+func snippetPayload(v *ValidatedSearch, found []search.Result) *searchPayload {
+	limit := v.MaxResults
+	if limit > len(found) {
+		limit = len(found)
+	}
+	out := make([]SearchResult, 0, limit)
+	for i := 0; i < limit; i++ {
+		r := found[i]
+		sr := SearchResult{
+			ID: resultID(r.URL, i), Title: r.Title, URL: r.URL,
+			Content: r.Content, Score: round4(r.Score),
+		}
+		if v.IncludePublishedDate || v.Topic == "news" {
+			if r.PublishedDate != "" {
+				d := r.PublishedDate
+				sr.PublishedDate = &d
+			}
+		}
+		if v.IncludeFavicon {
+			sr.Favicon = faviconFor(r.URL)
+		}
+		out = append(out, sr)
+	}
+	return &searchPayload{Query: v.Query, Results: out}
+}
+
 // cachedSearch produces the payload that gets cached. The answer is generated
 // here, not after the cache lookup, so a cache hit never pays for a second LLM
 // call: a repeated query costs the same as any other cached hit.
-func (s *Server) cachedSearch(ctx context.Context, v *ValidatedSearch, timings *observability.Timings) (*searchPayload, bool, error) {
-	payload, cacheable, err := s.runSearch(ctx, v, timings)
+func (s *Server) cachedSearch(ctx context.Context, v *ValidatedSearch, timings *observability.Timings, progress ...func(SearchStage)) (*searchPayload, bool, error) {
+	payload, cacheable, err := s.runSearch(ctx, v, timings, progress...)
 	if err != nil || payload == nil {
 		return payload, cacheable, err
 	}
@@ -259,6 +296,11 @@ func (s *Server) HandleSearch(w http.ResponseWriter, r *http.Request) {
 	nocache := r.URL.Query().Get("nocache") == "1"
 	if nocache {
 		ctx = extract.WithNoCache(ctx)
+	}
+
+	if v.Stream {
+		s.streamSearch(w, r, v, ctx, key, nocache)
+		return
 	}
 
 	var (
@@ -498,7 +540,12 @@ func (s *Server) discover(ctx context.Context, primary, fallback *search.Client,
 
 // runSearch executes discovery → extraction → rerank. It returns cacheable=false
 // for partial (deadline-truncated) payloads.
-func (s *Server) runSearch(ctx context.Context, v *ValidatedSearch, t *observability.Timings) (*searchPayload, bool, error) {
+func (s *Server) runSearch(ctx context.Context, v *ValidatedSearch, t *observability.Timings, progress ...func(SearchStage)) (*searchPayload, bool, error) {
+	emit := func(name string, p *searchPayload) {
+		for _, fn := range progress {
+			fn(SearchStage{Name: name, Payload: p})
+		}
+	}
 	if v.MaxResults == 0 {
 		return &searchPayload{Query: v.Query, Results: []SearchResult{}}, true, nil
 	}
@@ -550,6 +597,7 @@ func (s *Server) runSearch(ctx context.Context, v *ValidatedSearch, t *observabi
 	if len(found) > wanted {
 		found = found[:wanted]
 	}
+	emit("discovery", snippetPayload(v, found))
 	if v.SearchDepth == "ultra-fast" {
 		results := make([]SearchResult, 0, len(found))
 		for i, r := range found {
@@ -568,7 +616,9 @@ func (s *Server) runSearch(ctx context.Context, v *ValidatedSearch, t *observabi
 			}
 			results = append(results, sr)
 		}
-		return &searchPayload{Query: v.Query, Results: results}, true, nil
+		payload := &searchPayload{Query: v.Query, Results: results}
+		emit("results", payload)
+		return payload, true, nil
 	}
 
 	pubDates := make(map[string]string, len(found))
@@ -609,7 +659,9 @@ func (s *Server) runSearch(ctx context.Context, v *ValidatedSearch, t *observabi
 			}
 			fallback = append(fallback, SearchResult{Title: r.Title, URL: r.URL, Content: r.Content, Score: 0.1})
 		}
-		return &searchPayload{Query: v.Query, Results: fallback, Partial: partial}, false, nil
+		payload := &searchPayload{Query: v.Query, Results: fallback, Partial: partial}
+		emit("results", payload)
+		return payload, false, nil
 	}
 
 	var snippetScores map[string]float64
@@ -670,7 +722,9 @@ func (s *Server) runSearch(ctx context.Context, v *ValidatedSearch, t *observabi
 		images = s.fetchImageResults(ctx, v)
 	}
 	diag.Final = len(results)
-	return &searchPayload{Query: v.Query, Results: results, Images: images, Diagnostics: diag, Partial: partial}, !partial, nil
+	payload := &searchPayload{Query: v.Query, Results: results, Images: images, Diagnostics: diag, Partial: partial}
+	emit("results", payload)
+	return payload, !partial, nil
 }
 
 type chunkRef struct {
