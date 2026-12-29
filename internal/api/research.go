@@ -28,7 +28,12 @@ type ResearchRequest struct {
 	Files          []string       `json:"files"`
 	IncludeDomains []string       `json:"include_domains"`
 	ExcludeDomains []string       `json:"exclude_domains"`
-	APIKey         string         `json:"api_key"`
+	// Browse asks the agent to drive a bounded browser session (see
+	// docs/browse.md) in addition to search/extract. It is a request, not a
+	// promise: without a configured browser pool the job runs the search-only
+	// loop and reports why in browse_fallback.
+	Browse bool   `json:"browse"`
+	APIKey string `json:"api_key"`
 }
 
 func (r *ResearchRequest) validate() error {
@@ -159,6 +164,7 @@ func (s *Server) HandleResearchCreate(w http.ResponseWriter, r *http.Request) {
 		Files:          files,
 		IncludeDomains: req.IncludeDomains,
 		ExcludeDomains: req.ExcludeDomains,
+		Browse:         req.Browse,
 		Key:            APIKeyFromContext(r.Context()),
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), s.cfg.RequestDeadline)
@@ -176,10 +182,16 @@ func (s *Server) HandleResearchCreate(w http.ResponseWriter, r *http.Request) {
 	s.recordUsage(r.Context(), usage.Delta{Credits: int64(credits), TokensIn: approxTokens(job.Input)})
 	if !req.Stream {
 		unsub()
-		writeJSON(w, s.cfg.ResearchCreateStatus, map[string]any{
+		body := map[string]any{
 			"request_id": job.ID, "created_at": job.CreatedAt, "status": job.Status,
 			"input": job.Input, "model": job.Model, "response_time": 0,
-		})
+		}
+		// Echoed only when it was asked for: the Tavily body has no such field,
+		// and a client that never sends it should not start seeing it.
+		if req.Browse {
+			body["browse"] = true
+		}
+		writeJSON(w, s.cfg.ResearchCreateStatus, body)
 		return
 	}
 	defer unsub()
@@ -279,6 +291,17 @@ func (s *Server) HandleResearchGet(w http.ResponseWriter, r *http.Request) {
 	}
 	resp := map[string]any{
 		"request_id": job.ID, "created_at": job.CreatedAt, "status": job.Status, "model": job.Model,
+	}
+	// What the job asked the browser to do and what it got: a caller that sent
+	// browse: true can tell "no browser here" from "the pages were refused".
+	if job.Browse {
+		resp["browse"] = true
+	}
+	if job.BrowseSteps > 0 {
+		resp["browse_steps"] = job.BrowseSteps
+	}
+	if job.BrowseFallback != "" {
+		resp["browse_fallback"] = job.BrowseFallback
 	}
 	status := http.StatusOK
 	if job.Status == research.StatusPending || job.Status == research.StatusInProgress {

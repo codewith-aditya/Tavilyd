@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/astralabs/tavilyd/internal/security"
 )
 
 // Status values for a research job.
@@ -138,20 +140,39 @@ type Source struct {
 	Score   float64 `json:"score,omitempty"`
 	Favicon *string `json:"favicon,omitempty"`
 	Read    bool    `json:"-"`
+	// Via names how this source entered the job. Empty means a search result;
+	// "browse" means the browsing runtime opened or followed its way to the page.
+	Via string `json:"via,omitempty"`
+	// Injection is the security.ScanInjection report for a page the browser read.
+	// It names the patterns that matched, never the payload, and it travels with
+	// the source so a reader of GET /research/{id} can tell an annotated page from
+	// a clean one. It is nil for pages that were not browsed or looked clean.
+	Injection *security.Injection `json:"injection,omitempty"`
 }
 
 // Job is the stored research request/result.
 type Job struct {
-	ID             string          `json:"request_id"`
-	Input          string          `json:"input"`
-	Model          string          `json:"model"`
-	CitationFormat string          `json:"citation_format"`
-	Stream         bool            `json:"-"`
-	Schema         map[string]any  `json:"-"`
-	OutputLength   string          `json:"-"`
-	Files          []File          `json:"-"`
-	IncludeDomains []string        `json:"-"`
-	ExcludeDomains []string        `json:"-"`
+	ID             string         `json:"request_id"`
+	Input          string         `json:"input"`
+	Model          string         `json:"model"`
+	CitationFormat string         `json:"citation_format"`
+	Stream         bool           `json:"-"`
+	Schema         map[string]any `json:"-"`
+	OutputLength   string         `json:"-"`
+	Files          []File         `json:"-"`
+	IncludeDomains []string       `json:"-"`
+	ExcludeDomains []string       `json:"-"`
+	// Browse asks the agent to drive a bounded browser session in addition to
+	// search/extract. It is honoured only when the process has a browse pool;
+	// otherwise the job runs the search-only loop and BrowseFallback says why.
+	Browse bool `json:"browse,omitempty"`
+	// BrowseSteps is how many browser actions the job charged against
+	// BROWSE_MAX_STEPS, summed over its sessions.
+	BrowseSteps int `json:"browse_steps,omitempty"`
+	// BrowseFallback is set when browsing was requested but produced no evidence,
+	// and names the reason ("browser not configured", "host_blocked", ...). An
+	// empty value means browsing was not requested or it worked.
+	BrowseFallback string          `json:"browse_fallback,omitempty"`
 	CreatedAt      time.Time       `json:"created_at"`
 	Status         string          `json:"status"`
 	Content        string          `json:"content,omitempty"`

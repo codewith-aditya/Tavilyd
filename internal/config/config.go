@@ -90,6 +90,24 @@ type Config struct {
 	BrowserIdleTimeout   time.Duration
 	BrowserBreaker       BreakerConfig
 
+	// Browsing runtime (the bounded session a research agent drives). It is
+	// deliberately separate from the BROWSER_* extraction tier above: one is a
+	// one-shot render of a URL, the other is a stateful tab with a step budget.
+	BrowseEnabled bool
+	// BrowseMaxSteps caps agent actions (open, click, read, screenshot) in one
+	// session, not page loads: a click that navigates is one step.
+	BrowseMaxSteps int
+	// BrowseBudget is the wall-clock ceiling of one session, from first open.
+	BrowseBudget time.Duration
+	// BrowseMaxBytes caps the text of one observation (and one screenshot).
+	BrowseMaxBytes int64
+	// BrowseAllowedHosts restricts where a session may navigate. Empty means
+	// "the seed URL's host", which is the useful default for a research agent.
+	BrowseAllowedHosts []string
+	// BrowseMaxSessions caps concurrent browsing sessions per process. Each one
+	// is a Chromium tab, so this is a memory and abuse ceiling, not a queue size.
+	BrowseMaxSessions int
+
 	// Reranking
 	TEIURL         string
 	TEITimeout     time.Duration
@@ -327,6 +345,13 @@ func LoadFrom(getenv func(string) string) (*Config, error) {
 			Timeout:     p.dur("BROWSER_BREAKER_TIMEOUT", 15*time.Second),
 		},
 
+		BrowseEnabled:      p.onoff("BROWSE_ENABLED", true),
+		BrowseMaxSteps:     p.int("BROWSE_MAX_STEPS", 12),
+		BrowseBudget:       p.dur("BROWSE_BUDGET", 45*time.Second),
+		BrowseMaxBytes:     p.bytes("BROWSE_MAX_BYTES", 2<<20),
+		BrowseAllowedHosts: p.list("BROWSE_ALLOWED_HOSTS", nil),
+		BrowseMaxSessions:  p.int("BROWSE_MAX_SESSIONS", 2),
+
 		TEIURL:            p.str("TEI_URL", "http://reranker:80"),
 		TEITimeout:        p.dur("TEI_TIMEOUT", 1500*time.Millisecond),
 		TEIMaxBatch:       p.int("TEI_MAX_BATCH", 32),
@@ -529,6 +554,25 @@ func (c *Config) validate(p *parser) {
 	}
 	if c.BrowserMaxTabs < 1 || c.BrowserMaxTabs > 64 {
 		p.fail("BROWSER_MAX_TABS must be within [1,64]")
+	}
+	// Checked even when BROWSE_ENABLED is off: these are typos, and a startup
+	// failure names them, whereas the first agent step is silent.
+	if c.BrowseMaxSteps < 1 || c.BrowseMaxSteps > 50 {
+		p.fail("BROWSE_MAX_STEPS must be within [1,50]")
+	}
+	if c.BrowseBudget < 5*time.Second || c.BrowseBudget > 5*time.Minute {
+		p.fail("BROWSE_BUDGET must be within [5s,5m]")
+	}
+	if c.BrowseMaxBytes < 1<<10 || c.BrowseMaxBytes > 8<<20 {
+		p.fail("BROWSE_MAX_BYTES must be within [1KiB,8MiB]")
+	}
+	if c.BrowseMaxSessions < 1 || c.BrowseMaxSessions > 32 {
+		p.fail("BROWSE_MAX_SESSIONS must be within [1,32]")
+	}
+	for _, entry := range c.BrowseAllowedHosts {
+		if err := validateHostEntry(entry); err != nil {
+			p.fail("BROWSE_ALLOWED_HOSTS entry %q: %v", entry, err)
+		}
 	}
 	if c.FetchBasicTimeout <= 0 || c.FetchAdvancedTimeout <= 0 || c.FetchTotalTimeout <= 0 {
 		p.fail("fetch timeouts must be > 0")
@@ -747,12 +791,40 @@ func (c *Config) Redacted() map[string]any {
 		"fetch_concurrency": c.FetchConcurrency, "browser_max_tabs": c.BrowserMaxTabs,
 		"extract_llm": c.ExtractLLM, "extract_llm_timeout": c.ExtractLLMTimeout.String(),
 		"proxy_mode": c.ProxyMode, "proxy_policy": c.ProxyPolicy, "pii_block": c.PIIBlock,
+		// The browsing runtime is logged in full: none of these values is a
+		// secret, and a wrong host allowlist is the first thing to check when
+		// an agent reports that a step was refused.
+		"browse_enabled": c.BrowseEnabled, "browse_max_steps": c.BrowseMaxSteps,
+		"browse_budget": c.BrowseBudget.String(), "browse_max_bytes": c.BrowseMaxBytes,
+		"browse_allowed_hosts": c.BrowseAllowedHosts, "browse_max_sessions": c.BrowseMaxSessions,
 		// The embeddings URL and model are safe to log; EMBEDDINGS_API_KEY is
 		// never included, only whether one is set, and credentials embedded in
 		// the URL are stripped because a token in a URL is still a token.
 		"semantic_enabled": c.SemanticEnabled, "embeddings": redactURLCredentials(c.EmbeddingsURL),
 		"embeddings_model": c.EmbeddingsModel, "embeddings_auth": c.EmbeddingsAPIKey != "",
 	}
+}
+
+// validateHostEntry checks a BROWSE_ALLOWED_HOSTS entry: entries are hostnames
+// only, because a scheme or a port in an allowlist entry is a second, weaker
+// representation of the URL it is supposed to constrain.
+//
+// It mirrors browse.ValidateHostEntry: config cannot import browse (browse
+// imports config), so the two rule sets are kept identical by their tests.
+func validateHostEntry(entry string) error {
+	switch {
+	case entry == "":
+		return errors.New("empty entry")
+	case strings.Contains(entry, "://"):
+		return errors.New("must be a hostname, not a URL")
+	case strings.ContainsAny(entry, "/?#@ \t"):
+		return errors.New("must be a hostname without path, credentials or spaces")
+	case strings.Contains(entry, ":"):
+		return errors.New("must be a hostname without a port")
+	case strings.Contains(entry, "*"):
+		return errors.New("wildcards are not supported; list each host")
+	}
+	return nil
 }
 
 // redactURLCredentials drops userinfo from a URL so a token smuggled into one

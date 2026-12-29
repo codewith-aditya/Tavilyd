@@ -14,11 +14,13 @@ import (
 
 // Manager owns the worker pool, the in-memory live view and SSE subscribers.
 type Manager struct {
-	cfg   *config.Config
-	llm   *llm.Client
-	tools Tools
-	store *Store
-	log   *slog.Logger
+	cfg     *config.Config
+	llm     *llm.Client
+	tools   Tools
+	browser Browser
+	stats   BrowseStats
+	store   *Store
+	log     *slog.Logger
 
 	// queue is the backlog. In production it is Redis (ReplicaQueue), so ids
 	// survive a restart and a sibling can take them over; the in-process version is
@@ -63,6 +65,17 @@ func (m *Manager) UseQueue(q Queue) {
 		return
 	}
 	m.queue = q
+}
+
+// UseBrowser attaches the browsing runtime every job may drive when its request
+// asked for it. It must be called before Start, and a nil browser is the normal
+// "BROWSE_ENABLED is off or BROWSER_URL is unusable" case: jobs that ask to browse
+// then run the search-only loop and record why.
+//
+// stats is optional and receives the two process-wide counters.
+func (m *Manager) UseBrowser(browser Browser, stats BrowseStats) {
+	m.browser = browser
+	m.stats = stats
 }
 
 // Start launches the worker pool, the job sweeper and - when the backlog is shared -
@@ -392,7 +405,8 @@ func (m *Manager) run(job *Job) {
 	_ = m.store.Save(context.Background(), startSnapshot)
 	m.publish(job.ID, Event{Type: "progress", Stage: "planning", Detail: "job started"})
 
-	engine := NewEngine(m.llm, m.tools, tier, m.log)
+	engine := NewEngine(m.llm, m.tools, tier, m.log, m.browser)
+	engine.SetBrowseStats(m.stats)
 	start := time.Now()
 	err := engine.RunWith(ctx, job, apply, func(ev Event) { m.publish(job.ID, ev) })
 	elapsed := time.Since(start).Seconds()

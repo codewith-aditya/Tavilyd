@@ -111,7 +111,7 @@ func testClient(t *testing.T, url string) *llm.Client {
 func TestEngineHappyPath(t *testing.T) {
 	srv := fakeLLM(t)
 	defer srv.Close()
-	e := NewEngine(testClient(t, srv.URL), &fakeTools{}, MiniTier(), nil)
+	e := NewEngine(testClient(t, srv.URL), &fakeTools{}, MiniTier(), nil, nil)
 	job := &Job{ID: "j1", Input: "kubernetes readiness probe", Model: "mini", CitationFormat: "numbered"}
 	if err := e.Run(context.Background(), job, func(Event) {}); err != nil {
 		t.Fatal(err)
@@ -135,7 +135,7 @@ func TestEngineSchemaMode(t *testing.T) {
 		},
 		"required": []any{"summary"},
 	}
-	e := NewEngine(testClient(t, srv.URL), &fakeTools{}, MiniTier(), nil)
+	e := NewEngine(testClient(t, srv.URL), &fakeTools{}, MiniTier(), nil, nil)
 	job := &Job{ID: "j2", Input: "kubernetes readiness probe", Model: "mini", CitationFormat: "numbered", Schema: schema}
 	if err := e.Run(context.Background(), job, func(Event) {}); err != nil {
 		t.Fatal(err)

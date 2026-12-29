@@ -25,13 +25,15 @@ type Tools interface {
 
 // Engine runs one research job.
 type Engine struct {
-	llm    *llm.Client
-	tools  Tools
-	log    *slog.Logger
-	tier   Tier
-	budget budget
-	mu     sync.Mutex
-	emit   func(Event)
+	llm     *llm.Client
+	tools   Tools
+	browser Browser
+	stats   BrowseStats
+	log     *slog.Logger
+	tier    Tier
+	budget  budget
+	mu      sync.Mutex
+	emit    func(Event)
 }
 
 type budget struct {
@@ -62,12 +64,19 @@ func (b *budget) pagesLeft() int {
 var errBudget = errors.New("research budget exhausted")
 
 // NewEngine builds an engine for one tier.
-func NewEngine(client *llm.Client, tools Tools, tier Tier, log *slog.Logger) *Engine {
+//
+// browser is optional and may be nil: a job that asks to browse then runs the
+// search/extract loop exactly as before and records why on Job.BrowseFallback.
+func NewEngine(client *llm.Client, tools Tools, tier Tier, log *slog.Logger, browser Browser) *Engine {
 	return &Engine{
-		llm: client, tools: tools, tier: tier, log: log,
+		llm: client, tools: tools, tier: tier, log: log, browser: browser,
 		budget: budget{maxLLM: tier.MaxLLM, maxPages: tier.Pages, maxTokens: tier.MaxTokens},
 	}
 }
+
+// SetBrowseStats attaches the process-wide browsing counters. It must be called
+// before Run; nil is fine and leaves the engine counting nothing.
+func (e *Engine) SetBrowseStats(stats BrowseStats) { e.stats = stats }
 
 var (
 	planSchema = map[string]any{
@@ -151,6 +160,9 @@ func (e *Engine) RunWith(ctx context.Context, job *Job, apply JobWriter, emit fu
 	for _, q := range queries {
 		usedQueries[strings.ToLower(q)] = true
 	}
+	// The browsing phase runs at most once per job: three pages are a bounded
+	// addition to search/extract, not a second crawler.
+	browsed := false
 
 	for round := 0; round < e.tier.Rounds && !e.budget.exhausted(); round++ {
 		if ctx.Err() != nil {
@@ -187,6 +199,23 @@ func (e *Engine) RunWith(ctx context.Context, job *Job, apply JobWriter, emit fu
 					cur.Notes = n
 					cur.Read = true
 				}
+			}
+		}
+		// Browsing happens after read and before reflect, so the pages the browser
+		// opened are part of the evidence the model reflects on and writes from.
+		// A job that asked for it and got nothing back keeps the search-only path:
+		// the reason travels on the job and in a "skipped:" event.
+		if job.Browse && !browsed && ctx.Err() == nil && !e.budget.exhausted() {
+			browsed = true
+			discovered, steps, fallback := e.browseRound(ctx, sources, byURL, &nextID)
+			sources = append(sources, discovered...)
+			if steps > 0 || fallback != "" {
+				writeJob(apply, job, func(j *Job) {
+					j.BrowseSteps += steps
+					if fallback != "" {
+						j.BrowseFallback = fallback
+					}
+				})
 			}
 		}
 		for i := range sources {
@@ -519,10 +548,17 @@ func domainAllowed(raw string, include, exclude []string) bool {
 	return true
 }
 
+// publicSources is the source table the API returns: everything a caller needs to
+// judge a citation, and nothing that only the writer prompt uses. via and the
+// injection report stay because they say where the evidence came from and whether
+// the page tried to steer the model.
 func publicSources(sources []Source) []Source {
 	out := make([]Source, 0, len(sources))
 	for _, s := range sources {
-		out = append(out, Source{ID: s.ID, Title: s.Title, URL: s.URL, Favicon: nil, Score: s.Score})
+		out = append(out, Source{
+			ID: s.ID, Title: s.Title, URL: s.URL, Favicon: nil, Score: s.Score,
+			Via: s.Via, Injection: s.Injection,
+		})
 	}
 	return out
 }

@@ -277,3 +277,72 @@ func TestSemanticSettingsRejectInvalidValues(t *testing.T) {
 		}
 	}
 }
+
+func TestBrowseSettings(t *testing.T) {
+	cfg, err := LoadFrom(envMap(map[string]string{}))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !cfg.BrowseEnabled {
+		t.Fatal("BROWSE_ENABLED must default to on: the runtime is bounded by its caps")
+	}
+	if cfg.BrowseMaxSteps != 12 || cfg.BrowseBudget != 45*time.Second || cfg.BrowseMaxBytes != 2<<20 || cfg.BrowseMaxSessions != 2 {
+		t.Fatalf("browse defaults = steps %d, budget %s, bytes %d, sessions %d",
+			cfg.BrowseMaxSteps, cfg.BrowseBudget, cfg.BrowseMaxBytes, cfg.BrowseMaxSessions)
+	}
+	if len(cfg.BrowseAllowedHosts) != 0 {
+		t.Fatalf("BROWSE_ALLOWED_HOSTS must default to empty (the seed host): %v", cfg.BrowseAllowedHosts)
+	}
+
+	cfg, err = LoadFrom(envMap(map[string]string{
+		"BROWSE_ENABLED":       "off",
+		"BROWSE_MAX_STEPS":     "7",
+		"BROWSE_BUDGET":        "20s",
+		"BROWSE_MAX_BYTES":     "3M",
+		"BROWSE_ALLOWED_HOSTS": "docs.example.com, example.org",
+		"BROWSE_MAX_SESSIONS":  "4",
+	}))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cfg.BrowseEnabled {
+		t.Fatal("BROWSE_ENABLED=off ignored")
+	}
+	if cfg.BrowseMaxSteps != 7 || cfg.BrowseBudget != 20*time.Second || cfg.BrowseMaxBytes != 3<<20 || cfg.BrowseMaxSessions != 4 {
+		t.Fatalf("browse overrides = %+v", cfg)
+	}
+	if len(cfg.BrowseAllowedHosts) != 2 || cfg.BrowseAllowedHosts[0] != "docs.example.com" {
+		t.Fatalf("BROWSE_ALLOWED_HOSTS = %v", cfg.BrowseAllowedHosts)
+	}
+
+	red := cfg.Redacted()
+	for _, key := range []string{"browse_enabled", "browse_max_steps", "browse_budget", "browse_max_bytes", "browse_allowed_hosts", "browse_max_sessions"} {
+		if _, ok := red[key]; !ok {
+			t.Fatalf("Redacted() is missing %q", key)
+		}
+	}
+}
+
+func TestBrowseSettingsRejectInvalidValues(t *testing.T) {
+	cases := map[string]map[string]string{
+		"zero steps":      {"BROWSE_MAX_STEPS": "0"},
+		"steps too high":  {"BROWSE_MAX_STEPS": "51"},
+		"budget too low":  {"BROWSE_BUDGET": "4s"},
+		"budget too high": {"BROWSE_BUDGET": "6m"},
+		"bad budget":      {"BROWSE_BUDGET": "soon"},
+		// A bare number is KiB, so 0 is the only way under the 1KiB floor.
+		"bytes too low":  {"BROWSE_MAX_BYTES": "0"},
+		"bytes too high": {"BROWSE_MAX_BYTES": "9M"},
+		"zero sessions":  {"BROWSE_MAX_SESSIONS": "0"},
+		"sessions high":  {"BROWSE_MAX_SESSIONS": "33"},
+		"host as url":    {"BROWSE_ALLOWED_HOSTS": "https://example.com"},
+		"host with port": {"BROWSE_ALLOWED_HOSTS": "example.com:8443"},
+		"host wildcard":  {"BROWSE_ALLOWED_HOSTS": "*.example.com"},
+		"host with path": {"BROWSE_ALLOWED_HOSTS": "example.com/docs"},
+	}
+	for name, env := range cases {
+		if _, err := LoadFrom(envMap(env)); err == nil {
+			t.Errorf("%s: expected an error for %v", name, env)
+		}
+	}
+}

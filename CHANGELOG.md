@@ -11,6 +11,16 @@ a live model.
 
 ### Added
 
+- **Browsing in research.** `POST /research` accepts `browse: true`: the agent
+  opens up to three of its sources in a bounded browser session, reads each page,
+  follows at most two same-host links (preferring `next`/`page`/`docs`) and folds
+  the text into its evidence. Sources reached that way carry `via: "browse"` and,
+  when `security.ScanInjection` flagged the page, an injection report; jobs report
+  `browse_steps` and `browse_fallback` when the browser was unavailable or the
+  policy refused. Everything stays inside `BROWSE_MAX_STEPS`, `BROWSE_BUDGET`,
+  `BROWSE_MAX_BYTES`, `BROWSE_ALLOWED_HOSTS` and `BROWSE_MAX_SESSIONS`, and a job
+  never depends on the browser: without one it runs the search-only loop.
+  Counted in `tavilyd_browse_steps_total` / `tavilyd_browse_fallback_total`.
 - **Per-key rate limits.** `POST /keys` accepts `rate_limit_rps` (0.1-1000) and
   `rate_limit_burst` (1-10000); both are stored with the record in Redis and
   Postgres, echoed by `GET /keys`, and enforced per key instead of per process.

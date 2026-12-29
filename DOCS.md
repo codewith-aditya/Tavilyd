@@ -725,6 +725,26 @@ Create returns `202` (job id) when queued; poll `GET /research/{id}` until 200.
 Progress is available as SSE with `text/event-stream`. Requires `LLM_BASE_URL`
 and `RESEARCH_ENABLED`; results are stored in Redis for 24 h.
 
+### Browsing
+
+`{"input":"…","browse":true}` also lets the agent drive a real browser: it opens
+up to three of its sources, follows at most two same-host links per page (it
+prefers links that read like `next`, `page` or `docs`), and folds the text it
+read into the evidence the report is written from. Sources reached that way carry
+`"via": "browse"`, and a page that `security.ScanInjection` flagged carries an
+`"injection"` report naming the patterns. The job reports `browse_steps`, and
+`browse_fallback` (`browser not configured`, `host_blocked`, `budget`, …) when
+browsing produced nothing; it never fails a job. SSE clients see a `browsing`
+stage with `opened <host>` or `skipped: <reason>`.
+
+Everything is capped at the runtime, not here: `BROWSE_MAX_STEPS` (12) actions
+per session, `BROWSE_BUDGET` (45 s) of wall clock, `BROWSE_MAX_BYTES` (2M) of
+text per page, `BROWSE_ALLOWED_HOSTS` (empty means the seed page's host) and
+`BROWSE_MAX_SESSIONS` (2) tabs per process. Browsing exists only when
+`BROWSE_ENABLED` is on and `BROWSER_URL` names a DevTools endpoint; otherwise
+`/research` runs the search/extract loop unchanged. The runtime, including what
+it refuses and why, is in [docs/browse.md](docs/browse.md).
+
 Both calls need a key, and a job is readable only by the key that created it —
 any other key gets `404` so an id cannot be probed. Streams clear the server's
 absolute write deadline for their own connection and heartbeat every 15 s, which

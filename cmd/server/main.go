@@ -15,6 +15,7 @@ import (
 	"os/signal"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -26,6 +27,7 @@ import (
 	"golang.org/x/net/http2/h2c"
 
 	"github.com/astralabs/tavilyd/internal/api"
+	"github.com/astralabs/tavilyd/internal/browse"
 	"github.com/astralabs/tavilyd/internal/cache"
 	"github.com/astralabs/tavilyd/internal/config"
 	"github.com/astralabs/tavilyd/internal/embed"
@@ -246,6 +248,27 @@ func run() error {
 		}
 		tools := &research.LiveTools{Searcher: searcher, Extractor: extractor, Scorer: scorer, Chunker: chunker}
 		researchMgr = research.NewManager(cfg, llmClient, tools, store, log)
+		// Browsing is optional. The pool is built only when BROWSE_ENABLED is on
+		// and BROWSER_URL names a DevTools endpoint; otherwise the manager gets a
+		// nil browser and research keeps running on search/extract alone, with a
+		// job that asked to browse recording why it could not.
+		var (
+			browser research.Browser
+			bstats  research.BrowseStats
+		)
+		if pool := buildBrowsePool(cfg, guard, log); pool != nil {
+			defer func() { _ = pool.Close() }()
+			counters := &browseCounters{}
+			counters.register(metrics)
+			browser, bstats = pool, counters
+			log.Info("browsing enabled",
+				"max_sessions", cfg.BrowseMaxSessions, "max_steps", cfg.BrowseMaxSteps,
+				"budget", cfg.BrowseBudget.String(), "allowed_hosts", len(cfg.BrowseAllowedHosts))
+		} else {
+			log.Info("browsing not available: research runs search/extract only",
+				"browse_enabled", cfg.BrowseEnabled, "browser_url_set", strings.TrimSpace(cfg.BrowserURL) != "")
+		}
+		researchMgr.UseBrowser(browser, bstats)
 		// The backlog lives in Redis so a restart does not lose queued work and a
 		// sibling can adopt it when this replica dies. Without this call the manager
 		// falls back to the in-process queue, which is the old single-replica
@@ -569,6 +592,80 @@ func internalClient(timeout time.Duration, perHost int) *http.Client {
 		}).DialContext,
 	}
 	return &http.Client{Transport: tr, Timeout: timeout}
+}
+
+// buildBrowsePool builds the browsing runtime's pool, or returns nil when the
+// feature is off or BROWSER_URL is not a DevTools endpoint. Nothing is dialled
+// here: chromedp connects on the first open, so a browser that is down fails a
+// job's browse phase, not startup.
+//
+// A bad BROWSE_* value is refused by config.Load before this runs; a pool that
+// still fails to build (a browser that is not there yet is not one of those)
+// degrades to "no browsing" instead of stopping the server.
+func buildBrowsePool(cfg *config.Config, guard *security.Guard, log *slog.Logger) *browse.Pool {
+	if cfg == nil || !cfg.BrowseEnabled || !usableCDPEndpoint(cfg.BrowserURL) {
+		return nil
+	}
+	caps := browse.CapsFromConfig(cfg)
+	pool, err := browse.NewPool(browse.PoolConfig{
+		Caps:        caps,
+		Guard:       guard,
+		MaxSessions: cfg.BrowseMaxSessions,
+		NewSession: browse.ChromedpFactory(browse.ChromedpConfig{
+			URL:   cfg.BrowserURL,
+			Guard: guard,
+			Caps:  caps,
+			Log:   log,
+		}),
+		Log: log,
+	})
+	if err != nil {
+		log.Warn("browsing disabled: pool could not be built", "error", err)
+		return nil
+	}
+	return pool
+}
+
+// usableCDPEndpoint reports whether BROWSER_URL looks like a DevTools endpoint.
+// An empty value, or one without a ws/wss/http(s) scheme and a host, is "there is
+// no browser here", which is a supported configuration rather than an error.
+func usableCDPEndpoint(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" {
+		return false
+	}
+	switch u.Scheme {
+	case "ws", "wss", "http", "https":
+		return true
+	default:
+		return false
+	}
+}
+
+// browseCounters are the two unlabelled browsing metrics. They live in the
+// process rather than in the engine because "how many browser steps did this
+// replica charge" is a fact about the process, and the engine only needs to say
+// "one more".
+type browseCounters struct {
+	steps     atomic.Int64
+	fallbacks atomic.Int64
+}
+
+func (c *browseCounters) BrowseSteps(n int) {
+	if n > 0 {
+		c.steps.Add(int64(n))
+	}
+}
+
+func (c *browseCounters) BrowseFallback() { c.fallbacks.Add(1) }
+
+func (c *browseCounters) register(m *observability.Metrics) {
+	_ = m.RegisterCounterFunc("tavilyd_browse_steps_total",
+		"Browser actions charged by research browsing sessions.",
+		func() float64 { return float64(c.steps.Load()) })
+	_ = m.RegisterCounterFunc("tavilyd_browse_fallback_total",
+		"Research jobs that asked to browse and produced no browser evidence.",
+		func() float64 { return float64(c.fallbacks.Load()) })
 }
 
 // replicaID names this process in the shared research queue.

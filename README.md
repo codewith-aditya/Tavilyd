@@ -129,7 +129,7 @@ client.search("kubernetes readiness probe", max_results=5)
 | `POST /extract` | URLs → markdown/text, per-URL status, optional query reranking; `format=json` returns a schema-shaped object per URL; `extract_depth: snapshot` reads only cached pages |
 | `POST /map` | URL discovery: robots, sitemaps, BFS, optional LLM instructions |
 | `POST /crawl` | Bounded BFS with extraction |
-| `POST /research` + `GET /research/{id}` | Agent loop, SSE stream or polling |
+| `POST /research` + `GET /research/{id}` | Agent loop, SSE stream or polling; `browse: true` adds up to three bounded browser sessions (see the `BROWSE_*` caps) |
 | `POST /exa/search`, `/exa/contents`, `/exa/findSimilar` | Exa-compatible facade: `type: neural/auto/deep` blends a real embedding score, `findSimilar` searches the local semantic index |
 | `GET /usage` | Per-key counters, `?period=`, `?format=csv&from=&to=` |
 | `POST /keys`, `GET /keys`, `DELETE /keys/{id}` | Managed keys (`ADMIN_KEY`, opt-in) |

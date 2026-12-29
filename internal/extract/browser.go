@@ -9,8 +9,10 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/fetch"
 	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/chromedp"
@@ -115,7 +117,26 @@ func (b *Browser) render(ctx context.Context, target *security.Target) (*Page, e
 	}))
 	defer tabCancel()
 
-	chromedp.ListenTarget(tabCtx, b.interceptor(tabCtx))
+	// Listener commands need an executor, and the listener context does not carry
+	// one: fetch.ContinueRequest(ctx).Do(ctx) fails with cdp.ErrInvalidContext,
+	// leaving every paused request paused until the render times out. Capture the
+	// target's executor inside Run and hand it to the interceptor.
+	var execMu sync.Mutex
+	var execCtx context.Context
+	setExec := func(c context.Context) {
+		execMu.Lock()
+		execCtx = c
+		execMu.Unlock()
+	}
+	getExec := func() context.Context {
+		execMu.Lock()
+		defer execMu.Unlock()
+		if execCtx != nil {
+			return execCtx
+		}
+		return tabCtx
+	}
+	chromedp.ListenTarget(tabCtx, b.interceptor(tabCtx, getExec))
 
 	runCtx, runCancel := context.WithTimeout(tabCtx, b.timeout)
 	defer runCancel()
@@ -123,6 +144,12 @@ func (b *Browser) render(ctx context.Context, target *security.Target) (*Page, e
 	var pageHTML string
 	var finalURL string
 	err := chromedp.Run(runCtx,
+		chromedp.ActionFunc(func(ctx context.Context) error {
+			if target := chromedp.FromContext(ctx).Target; target != nil {
+				setExec(cdp.WithExecutor(ctx, target))
+			}
+			return nil
+		}),
 		fetch.Enable().WithPatterns([]*fetch.RequestPattern{{URLPattern: "*", RequestStage: fetch.RequestStageRequest}}),
 		chromedp.Navigate(target.URL.String()),
 		waitForIdle(250*time.Millisecond),
@@ -144,7 +171,7 @@ func (b *Browser) render(ctx context.Context, target *security.Target) (*Page, e
 }
 
 // interceptor fails blocked resource types and validates main-frame documents.
-func (b *Browser) interceptor(ctx context.Context) func(ev any) {
+func (b *Browser) interceptor(ctx context.Context, exec func() context.Context) func(ev any) {
 	return func(ev any) {
 		paused, ok := ev.(*fetch.EventRequestPaused)
 		if !ok || paused == nil || paused.Request == nil {
@@ -154,11 +181,11 @@ func (b *Browser) interceptor(ctx context.Context) func(ev any) {
 		// Resource-type blocking is cheap and synchronous.
 		switch paused.ResourceType {
 		case network.ResourceTypeImage, network.ResourceTypeFont, network.ResourceTypeMedia:
-			go failRequest(ctx, paused.RequestID)
+			go failRequest(exec(), paused.RequestID)
 			return
 		}
 		if isTracker(reqURL) {
-			go failRequest(ctx, paused.RequestID)
+			go failRequest(exec(), paused.RequestID)
 			return
 		}
 		if paused.ResourceType == network.ResourceTypeDocument {
@@ -172,11 +199,11 @@ func (b *Browser) interceptor(ctx context.Context) func(ev any) {
 					failRequest(ctx, id)
 					return
 				}
-				_ = fetch.ContinueRequest(id).Do(ctx)
+				_ = fetch.ContinueRequest(id).Do(exec())
 			}(paused.RequestID, reqURL)
 			return
 		}
-		go func(id fetch.RequestID) { _ = fetch.ContinueRequest(id).Do(ctx) }(paused.RequestID)
+		go func(id fetch.RequestID) { _ = fetch.ContinueRequest(id).Do(exec()) }(paused.RequestID)
 	}
 }
 
