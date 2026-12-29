@@ -604,6 +604,52 @@ A value the declared type cannot hold is also `null`: asking for `title` as an
 `integer` returns `null` instead of a coerced string, and a value outside a declared
 `enum` is dropped rather than sent.
 
+## Snapshots
+
+A snapshot freezes a search result and its pages to a UTC date, for leakage-free
+evals, RL rollouts and backtesting. It is a capture, not a second web index.
+
+```json
+{"query": "kubernetes readiness probe", "search_depth": "snapshot", "snapshot_id": "20261229"}
+```
+
+- Every successful live search is also written under `snap:<YYYYMMDD>:<key>` for
+  `SNAPSHOT_TTL` (30 days). The date is the day the search ran.
+- A snapshot request reads only that entry: no discovery, no fetch, no live page.
+  The response echoes `snapshot_id` and carries `X-Snapshot`.
+- A date with no capture is `404 snapshot <id> has no entry for this query`, with
+  the hint to run the query on that date. It never silently substitutes live data.
+- `search_depth: "snapshot"` and `snapshot_id` go together; sending one without the
+  other is a `400`, and `stream` is refused with snapshots because a replay is
+  already complete.
+- Extraction uses `extract_depth: "snapshot"` with the same `snapshot_id`. It is
+  cache-only and date-bounded: a page fetched after that day counts as absent and
+  lands in `failed_results`.
+
+Limitations, stated plainly: a snapshot only contains queries that were run while
+capture was on. It is not a global index freeze, and the capture key ignores depth
+(other parameters must match).
+
+## PII and prompt-injection guardrails
+
+A search API is an egress channel, so a query is checked before it leaves the box.
+
+- `PII_BLOCK` (default `on`) refuses `POST /search` queries, `/extract` query text
+  and `/research` input that contain an email, phone number, Luhn-valid card, SSN or
+  IBAN: `400 Query blocked: PII detected (type: EMAIL)`, with `X-PII-Detected`
+  naming the type. The value itself is never logged or echoed.
+- `INJECTION_SCAN` (default `on`) labels fetched or extracted content that tries to
+  steer a model (`ignore previous instructions`, prompt-reveal, exfiltration,
+  invisible characters) with an `injection` object: `{"score": 0.7, "matches":
+  ["ignore-previous"]}`. Zero-width characters are removed from the returned text.
+- `INJECTION_BLOCK` (default `off`) drops flagged results instead: search results
+  are omitted, extraction URLs move to `failed_results` with
+  `blocked: prompt injection (...)`.
+
+Both scanners are heuristics: they catch the shapes a person types and the common
+instruction patterns, not every possible payload. The trade-off is deliberate - a
+false positive costs one rewritten query, a false negative ships data out.
+
 ## Proxy rotation
 
 Extraction can leave through a proxy pool instead of the box's own address. The

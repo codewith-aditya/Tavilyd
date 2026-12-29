@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"github.com/astralabs/tavilyd/internal/security"
 	"net/url"
 	"strings"
 	"time"
@@ -145,8 +146,11 @@ type SearchRequest struct {
 	// Stream asks for text/event-stream progress instead of one JSON body:
 	// discovery snippets first, then the ranked results. The final event carries
 	// the same object a non-streaming call would return.
-	Stream bool   `json:"stream"`
-	APIKey string `json:"api_key"`
+	Stream bool `json:"stream"`
+	// SnapshotID replays a search captured on that UTC date (YYYYMMDD); it goes
+	// with search_depth "snapshot".
+	SnapshotID string `json:"snapshot_id"`
+	APIKey     string `json:"api_key"`
 }
 
 // ValidatedSearch is the normalized, validated request used by the pipeline.
@@ -178,6 +182,7 @@ type ValidatedSearch struct {
 	IncludeUsage             bool
 	SafeSearch               bool
 	Stream                   bool
+	SnapshotID               string
 }
 
 // Validate enforces Tavily's documented limits.
@@ -194,9 +199,21 @@ func (r *SearchRequest) Validate() (*ValidatedSearch, error) {
 		depth = "basic"
 	}
 	switch depth {
-	case "basic", "advanced", "fast", "ultra-fast":
+	case "basic", "advanced", "fast", "ultra-fast", "snapshot":
 	default:
-		return nil, fmt.Errorf("search_depth must be one of: basic, advanced, fast, ultra-fast")
+		return nil, fmt.Errorf("search_depth must be one of: basic, advanced, fast, ultra-fast, snapshot")
+	}
+	if depth == "snapshot" && r.SnapshotID == "" {
+		return nil, fmt.Errorf("snapshot_id is required when search_depth is snapshot")
+	}
+	if depth != "snapshot" && r.SnapshotID != "" {
+		return nil, fmt.Errorf("snapshot_id requires search_depth \"snapshot\"")
+	}
+	if _, err := parseSnapshotDate(r.SnapshotID); err != nil {
+		return nil, err
+	}
+	if r.Stream && r.SnapshotID != "" {
+		return nil, fmt.Errorf("stream is not supported with snapshot_id; replay is already complete")
 	}
 	maxResults := 10
 	if r.MaxResults != nil {
@@ -288,7 +305,7 @@ func (r *SearchRequest) Validate() (*ValidatedSearch, error) {
 		IncludeDomains: inc, ExcludeDomains: exc, IncludeDomainsMode: domainsMode,
 		Country: country, Language: language, FilterByLanguage: r.FilterByLanguage,
 		AutoParameters: r.AutoParameters, ExactMatch: r.ExactMatch, IncludeUsage: r.IncludeUsage,
-		SafeSearch: r.SafeSearch, Stream: r.Stream,
+		SafeSearch: r.SafeSearch, Stream: r.Stream, SnapshotID: r.SnapshotID,
 	}, nil
 }
 
@@ -335,6 +352,7 @@ type ExtractRequest struct {
 	IncludeFavicon       bool       `json:"include_favicon"`
 	IncludePublishedDate bool       `json:"include_published_date"`
 	Timeout              *float64   `json:"timeout"`
+	SnapshotID           string     `json:"snapshot_id"`
 	IncludeUsage         bool       `json:"include_usage"`
 	APIKey               string     `json:"api_key"`
 	// JSONSchema shapes each result when Format is "json": a small JSON Schema
@@ -356,6 +374,7 @@ type ValidatedExtract struct {
 	IncludeFavicon       bool
 	IncludePublishedDate bool
 	Timeout              float64
+	SnapshotID           string
 	IncludeUsage         bool
 	// Schema is the compiled caller schema for format=json, nil otherwise.
 	Schema *extract.StructuredSchema
@@ -395,8 +414,17 @@ func (r *ExtractRequest) Validate() (*ValidatedExtract, error) {
 	if depth == "" {
 		depth = "basic"
 	}
-	if depth != "basic" && depth != "advanced" {
-		return nil, fmt.Errorf("extract_depth must be one of: basic, advanced")
+	if depth != "basic" && depth != "advanced" && depth != "snapshot" {
+		return nil, fmt.Errorf("extract_depth must be one of: basic, advanced, snapshot")
+	}
+	if r.SnapshotID == "" && depth == "snapshot" {
+		return nil, fmt.Errorf("snapshot_id is required when extract_depth is snapshot")
+	}
+	if r.SnapshotID != "" && depth != "snapshot" {
+		return nil, fmt.Errorf("snapshot_id requires extract_depth \"snapshot\"")
+	}
+	if _, err := parseSnapshotDate(r.SnapshotID); err != nil {
+		return nil, err
 	}
 	format := strings.ToLower(strings.TrimSpace(r.Format))
 	if format == "" {
@@ -445,7 +473,7 @@ func (r *ExtractRequest) Validate() (*ValidatedExtract, error) {
 		URLs: out, Query: strings.TrimSpace(r.Query), ChunksPerSource: chunks,
 		ExtractDepth: depth, Format: format, IncludeImages: r.IncludeImages,
 		IncludeFavicon: r.IncludeFavicon, IncludePublishedDate: r.IncludePublishedDate,
-		Timeout: timeout, IncludeUsage: r.IncludeUsage,
+		Timeout: timeout, SnapshotID: r.SnapshotID, IncludeUsage: r.IncludeUsage,
 		Schema: schema, ExtractPrompt: prompt,
 	}, nil
 }
@@ -461,6 +489,7 @@ type SearchResponse struct {
 	Diagnostics    *SearchDiagnostics `json:"diagnostics,omitempty"`
 	ResponseTime   float64            `json:"response_time"`
 	RequestID      string             `json:"request_id"`
+	SnapshotID     string             `json:"snapshot_id,omitempty"`
 }
 
 // SearchDiagnostics is the per-request discovery/extraction funnel.
@@ -492,6 +521,9 @@ type SearchResult struct {
 	PublishedDate *string  `json:"published_date,omitempty"`
 	Images        []string `json:"images,omitempty"`
 	SnippetOnly   bool     `json:"-"`
+	// Injection is set when the snippet or page tries to steer the model; the
+	// result is still returned unless INJECTION_BLOCK is on.
+	Injection *security.Injection `json:"injection,omitempty"`
 }
 
 // ExtractResponse is the Tavily-compatible /extract response.
@@ -501,6 +533,7 @@ type ExtractResponse struct {
 	Usage         *Usage          `json:"usage,omitempty"`
 	ResponseTime  float64         `json:"response_time"`
 	RequestID     string          `json:"request_id"`
+	SnapshotID    string          `json:"snapshot_id,omitempty"`
 }
 
 // ExtractResult is one successfully extracted URL.
@@ -513,10 +546,24 @@ type ExtractResult struct {
 	// JSON is the schema-shaped object for format=json, absent otherwise. Every
 	// requested property is present, null when the page does not state it.
 	JSON map[string]any `json:"json,omitempty"`
+	// Injection is set when the extracted page tries to steer the model.
+	Injection *security.Injection `json:"injection,omitempty"`
 }
 
 // FailedResult explains why one URL could not be extracted.
 type FailedResult struct {
 	URL   string `json:"url"`
 	Error string `json:"error"`
+}
+
+// parseSnapshotDate validates a YYYYMMDD snapshot id. Empty means "not a snapshot".
+func parseSnapshotDate(id string) (time.Time, error) {
+	if id == "" {
+		return time.Time{}, nil
+	}
+	t, err := time.Parse("20060102", id)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("snapshot_id must be YYYYMMDD")
+	}
+	return t, nil
 }

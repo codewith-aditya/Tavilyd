@@ -193,6 +193,16 @@ type SearchStage struct {
 	Payload *searchPayload
 }
 
+// searchCategory maps a Tavily topic to the discovery category. Finance is served
+// from the news pool because that is where dated market coverage lives; the mapping
+// is an approximation and documented as one.
+func searchCategory(topic string) string {
+	if topic == "news" || topic == "finance" {
+		return "news"
+	}
+	return "general"
+}
+
 // snippetPayload maps discovery hits to the response shape without waiting for a
 // page fetch. Scores are the engine's own; they are not comparable to the final
 // reranked scores, which is why the stream labels the stage.
@@ -264,6 +274,9 @@ func (s *Server) HandleSearch(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, Errorf(http.StatusBadRequest, "%s", err.Error()))
 		return
 	}
+	if s.blockPII(w, r, v.Query, "Query") {
+		return
+	}
 	quotaCost := int64(1)
 	if v.SearchDepth == "advanced" {
 		quotaCost = 2
@@ -275,18 +288,7 @@ func (s *Server) HandleSearch(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), s.cfg.RequestDeadline)
 	defer cancel()
 
-	key := cache.SearchKeyInput{
-		Query: v.Query, SearchDepth: v.SearchDepth, MaxResults: v.MaxResults, Topic: v.Topic,
-		TimeRange: v.TimeRange, IncludeDomains: v.IncludeDomains, ExcludeDomains: v.ExcludeDomains,
-		IncludeRawContent: v.IncludeRawContent.Enabled, IncludeImages: v.IncludeImages,
-		ChunksPerSource: v.ChunksPerSource, RawText: v.IncludeRawContent.Text,
-		IncludeDomainsMode: v.IncludeDomainsMode, ExactMatch: v.ExactMatch,
-		StartDate: v.StartDate, EndDate: v.EndDate, MaxAgeHours: v.MaxAgeHours,
-		IncludeFavicon: v.IncludeFavicon, IncludePublishedDate: v.IncludePublishedDate,
-		FilterByPublishedDate: v.FilterByPublishedDate, Country: v.Country, Language: v.Language,
-		FilterByLanguage: v.FilterByLanguage, SafeSearch: v.SafeSearch,
-		CacheVersion: s.cfg.CacheVersion,
-	}.Key()
+	key := searchCacheKey(v, s.cfg.CacheVersion)
 	if v.MaxAgeHours != nil {
 		ctx = extract.WithMaxAge(ctx, *v.MaxAgeHours)
 	}
@@ -307,14 +309,25 @@ func (s *Server) HandleSearch(w http.ResponseWriter, r *http.Request) {
 		raw       []byte
 		fromCache bool
 	)
-	if nocache {
+	switch {
+	case v.SnapshotID != "":
+		// Replay only what was captured for that date. No discovery, no fetch.
+		key = snapshotSearchKey(v, s.cfg.CacheVersion, v.SnapshotID)
+		cached, ok := s.cache.Get(ctx, key)
+		if !ok {
+			s.fail(w, r, Errorf(http.StatusNotFound,
+				"snapshot %s has no entry for this query; capture it by running the query on that date", v.SnapshotID))
+			return
+		}
+		raw, fromCache = cached, true
+	case nocache:
 		p, cacheable, perr := s.cachedSearch(ctx, v, timings)
 		if perr == nil {
 			raw, perr = json.Marshal(p)
 		}
 		_ = cacheable
 		err = perr
-	} else {
+	default:
 		raw, fromCache, err = s.cache.DoWith(ctx, key, s.cfg.CacheTTL, func(ctx context.Context) ([]byte, bool, error) {
 			p, cacheable, perr := s.cachedSearch(ctx, v, timings)
 			if perr != nil {
@@ -344,11 +357,20 @@ func (s *Server) HandleSearch(w http.ResponseWriter, r *http.Request) {
 	if fromCache {
 		timings.Add(observability.StageCache, time.Since(start))
 	}
+	// Capture the payload under today's date so an eval can replay exactly this.
+	// Snapshots are written from live searches only, never from another replay.
+	if v.SnapshotID == "" && !nocache && !fromCache && !payload.Partial && len(raw) > 0 {
+		today := time.Now().UTC().Format("20060102")
+		s.cache.Set(ctx, snapshotSearchKey(v, s.cfg.CacheVersion, today), raw, s.cfg.SnapshotTTL)
+	}
 	s.finishTimings(timings)
 	if payload.Results == nil {
 		payload.Results = []SearchResult{}
 	}
 	w.Header().Set("X-Timing", timings.Header())
+	if v.SnapshotID != "" {
+		w.Header().Set("X-Snapshot", v.SnapshotID)
+	}
 	if payload.Partial {
 		w.Header().Set("X-Partial-Results", "true")
 	}
@@ -362,6 +384,7 @@ func (s *Server) HandleSearch(w http.ResponseWriter, r *http.Request) {
 	resp := SearchResponse{
 		Query: payload.Query, Answer: nil, Images: images, Results: payload.Results,
 		ResponseTime: seconds(start), RequestID: RequestID(r.Context()), Diagnostics: payload.Diagnostics,
+		SnapshotID: v.SnapshotID,
 	}
 	if payload.Answer != "" {
 		answer := payload.Answer
@@ -556,10 +579,7 @@ func (s *Server) runSearch(ctx context.Context, v *ValidatedSearch, t *observabi
 	if wanted > 30 {
 		wanted = 30
 	}
-	category := "general"
-	if v.Topic == "news" {
-		category = "news"
-	}
+	category := searchCategory(v.Topic)
 	safeSearch := v.SafeSearch
 	if v.SearchDepth == "fast" || v.SearchDepth == "ultra-fast" {
 		safeSearch = false
@@ -616,6 +636,7 @@ func (s *Server) runSearch(ctx context.Context, v *ValidatedSearch, t *observabi
 			}
 			results = append(results, sr)
 		}
+		results = s.scanSearchResults(results)
 		payload := &searchPayload{Query: v.Query, Results: results}
 		emit("results", payload)
 		return payload, true, nil
@@ -659,6 +680,7 @@ func (s *Server) runSearch(ctx context.Context, v *ValidatedSearch, t *observabi
 			}
 			fallback = append(fallback, SearchResult{Title: r.Title, URL: r.URL, Content: r.Content, Score: 0.1})
 		}
+		fallback = s.scanSearchResults(fallback)
 		payload := &searchPayload{Query: v.Query, Results: fallback, Partial: partial}
 		emit("results", payload)
 		return payload, false, nil
@@ -721,6 +743,7 @@ func (s *Server) runSearch(ctx context.Context, v *ValidatedSearch, t *observabi
 	if v.IncludeImages {
 		images = s.fetchImageResults(ctx, v)
 	}
+	results = s.scanSearchResults(results)
 	diag.Final = len(results)
 	payload := &searchPayload{Query: v.Query, Results: results, Images: images, Diagnostics: diag, Partial: partial}
 	emit("results", payload)
@@ -1310,6 +1333,9 @@ func (s *Server) HandleExtract(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, Errorf(http.StatusBadRequest, "%s", err.Error()))
 		return
 	}
+	if s.blockPII(w, r, v.Query, "Query") {
+		return
+	}
 	quotaCost := int64((len(v.URLs) + 4) / 5)
 	if v.ExtractDepth == "advanced" {
 		quotaCost *= 2
@@ -1322,6 +1348,13 @@ func (s *Server) HandleExtract(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	if r.URL.Query().Get("nocache") == "1" {
 		ctx = extract.WithNoCache(ctx)
+	}
+	if v.SnapshotID != "" {
+		// Cache-only, and only pages that existed on the snapshot day.
+		ctx = extract.WithMaxAge(ctx, -1)
+		if cutoff, ok := snapshotCutoff(v.SnapshotID); ok {
+			ctx = extract.WithSnapshotCutoff(ctx, cutoff)
+		}
 	}
 
 	out := make([]ExtractResult, len(v.URLs))
@@ -1358,7 +1391,18 @@ func (s *Server) HandleExtract(w http.ResponseWriter, r *http.Request) {
 			if v.Query != "" && v.Format == "markdown" {
 				content = s.chunkedContent(ctx, art.Markdown, v.Query, v.ChunksPerSource)
 			}
-			res := ExtractResult{URL: u, RawContent: truncateAtParagraph(content, s.cfg.RawContentMaxChars)}
+			var injection *security.Injection
+			if s.cfg.InjectionScan {
+				if report, found := security.ScanInjection(content); found {
+					content = security.RedactInjection(content)
+					if s.cfg.InjectionBlock {
+						errs[i] = fmt.Errorf("blocked: prompt injection (%s)", strings.Join(report.Matches, ", "))
+						return nil
+					}
+					injection = &report
+				}
+			}
+			res := ExtractResult{URL: u, RawContent: truncateAtParagraph(content, s.cfg.RawContentMaxChars), Injection: injection}
 			if v.IncludeFavicon {
 				res.Favicon = faviconFor(u)
 			}
@@ -1400,6 +1444,7 @@ func (s *Server) HandleExtract(w http.ResponseWriter, r *http.Request) {
 	resp := ExtractResponse{
 		Results: results, FailedResults: failed,
 		ResponseTime: seconds(start), RequestID: RequestID(r.Context()),
+		SnapshotID: v.SnapshotID,
 	}
 	credits := (len(results) + 4) / 5
 	if v.ExtractDepth == "advanced" {

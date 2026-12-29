@@ -122,6 +122,17 @@ type Config struct {
 	ProxyHostMemoryTTL    time.Duration
 	ProxySearXNG          bool
 	ProxyTLSInsecure      bool
+	// PIIBlock refuses a query that carries an identifier (email, phone, card,
+	// SSN, IBAN) before it leaves the box. Off is an explicit opt-out, not a
+	// default: an unconfigured deployment must not ship PII to search engines.
+	PIIBlock bool
+	// InjectionScan labels fetched content that tries to steer the model, and
+	// InjectionBlock drops it instead of labelling it.
+	InjectionScan  bool
+	InjectionBlock bool
+	// SnapshotTTL is how long a captured search payload stays available for
+	// snapshot_id replay.
+	SnapshotTTL time.Duration
 
 	// Limits / security
 	RateLimitRPS   float64
@@ -347,6 +358,10 @@ func LoadFrom(getenv func(string) string) (*Config, error) {
 		ProxyHostMemoryTTL:    p.dur("PROXY_HOST_MEMORY_TTL", time.Hour),
 		ProxySearXNG:          p.onoff("PROXY_SEARXNG", false),
 		ProxyTLSInsecure:      p.boolean("PROXY_TLS_INSECURE", false),
+		PIIBlock:              p.onoff("PII_BLOCK", true),
+		InjectionScan:         p.onoff("INJECTION_SCAN", true),
+		InjectionBlock:        p.onoff("INJECTION_BLOCK", false),
+		SnapshotTTL:           p.dur("SNAPSHOT_TTL", 30*24*time.Hour),
 
 		RateLimitRPS:        p.float("RATE_LIMIT_RPS", 10),
 		RateLimitBurst:      p.int("RATE_LIMIT_BURST", 20),
@@ -731,7 +746,7 @@ func (c *Config) Redacted() map[string]any {
 		"browser": c.BrowserURL, "redis": strings.SplitN(c.RedisURL, "@", 2)[len(strings.SplitN(c.RedisURL, "@", 2))-1],
 		"fetch_concurrency": c.FetchConcurrency, "browser_max_tabs": c.BrowserMaxTabs,
 		"extract_llm": c.ExtractLLM, "extract_llm_timeout": c.ExtractLLMTimeout.String(),
-		"proxy_mode": c.ProxyMode, "proxy_policy": c.ProxyPolicy,
+		"proxy_mode": c.ProxyMode, "proxy_policy": c.ProxyPolicy, "pii_block": c.PIIBlock,
 		// The embeddings URL and model are safe to log; EMBEDDINGS_API_KEY is
 		// never included, only whether one is set, and credentials embedded in
 		// the URL are stripped because a token in a URL is still a token.

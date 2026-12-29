@@ -122,6 +122,9 @@ func (s *Server) HandleResearchCreate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
+	if s.blockPII(w, r, req.Input, "Input") {
+		return
+	}
 	quotaCost := int64(4)
 	if req.Model == "pro" {
 		quotaCost = 15

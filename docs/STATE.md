@@ -137,6 +137,10 @@ startup. Defaults from `internal/config/config.go` plus compose-only vars.
 | `NEGATIVE_CACHE_TTL` | `5*m` |
 | `OTEL_ENABLED` | `false` |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | `""` |
+| `INJECTION_BLOCK` | `false` |
+| `INJECTION_SCAN` | `true` |
+| `PII_BLOCK` | `true` |
+| `SNAPSHOT_TTL` | `720h` |
 | `OTEL_EXPORTER_OTLP_INSECURE` | `true` |
 | `PPROF_ADDR` | `"127.0.0.1:6060"` |
 | `PROXY_CONNECT_TIMEOUT` | `2*s` |

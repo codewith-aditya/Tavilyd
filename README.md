@@ -73,6 +73,9 @@ a range and a total row, monthly quota, `402` before work is done.</td></tr>
 <tr><td><strong>Keys as data</strong></td><td>`POST/GET/DELETE /keys`, plaintext once, fingerprint ids, per-key
 `rate_limit_rps`/`rate_limit_burst`, revocation that propagates in `KEY_CACHE_TTL`, and a choice of Redis or
 <strong>Postgres</strong> as the system of record.</td></tr>
+<tr><td><strong>Guardrails</strong></td><td>Outbound PII blocking (email, phone, card, SSN, IBAN) before a query reaches an engine, and
+prompt-injection scanning of fetched pages with an <code>injection</code> report on results or a block, under <code>PII_BLOCK</code>,
+<code>INJECTION_SCAN</code> and <code>INJECTION_BLOCK</code>.</td></tr>
 <tr><td><strong>Operations</strong></td><td>`/health` with core vs optional dependencies, Prometheus metrics, OTLP
 tracing, pprof on an internal port, graceful SIGTERM drain, multi-replica behind nginx (`--scale api=3`).</td></tr>
 <tr><td><strong>MCP server</strong></td><td>`cmd/mcp`: stdio and `-http :8090`, exposing search/extract/map/crawl/research
@@ -122,8 +125,8 @@ client.search("kubernetes readiness probe", max_results=5)
 
 | Route | What it does |
 |---|---|
-| `POST /search` | Tavily schema: depth, chunks, answer, raw content, images, dates, domains, exact match; `stream: true` returns the same results as SSE progress |
-| `POST /extract` | URLs → markdown/text, per-URL status, optional query reranking; `format=json` returns a schema-shaped object per URL |
+| `POST /search` | Tavily schema: depth, chunks, answer, raw content, images, dates, domains, exact match; `stream: true` streams progress, `search_depth: snapshot` replays a captured date |
+| `POST /extract` | URLs → markdown/text, per-URL status, optional query reranking; `format=json` returns a schema-shaped object per URL; `extract_depth: snapshot` reads only cached pages |
 | `POST /map` | URL discovery: robots, sitemaps, BFS, optional LLM instructions |
 | `POST /crawl` | Bounded BFS with extraction |
 | `POST /research` + `GET /research/{id}` | Agent loop, SSE stream or polling |

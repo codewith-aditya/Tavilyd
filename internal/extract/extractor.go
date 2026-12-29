@@ -123,17 +123,20 @@ func (e *Extractor) FetchPage(ctx context.Context, rawURL, depth string, include
 		bypass = true
 	}
 	key := cache.URLKey(rawURL, depth, variant, e.cfg.CacheVersion)
-	if b, ok := e.cache.Get(ctx, key); ok && !bypass {
-		var cp cachedPage
-		if err := json.Unmarshal(b, &cp); err == nil && cacheFresh(cp, maxAge, hasMaxAge) {
-			if e.metrics != nil {
-				e.metrics.Extractions.WithLabelValues("cache", "hit").Inc()
-			}
-			return &Article{
-				Title: cp.Title, Byline: cp.Byline, SiteName: cp.SiteName, Excerpt: cp.Excerpt,
-				Language: cp.Language, Markdown: cp.Markdown, Text: cp.Text, Images: cp.Images,
-				Links: cp.Links, Length: len(cp.Markdown), PublishedDate: cp.PublishedDate,
-			}, 0, nil
+	cutoff, snapshot := snapshotCutoffFrom(ctx)
+	if art, hit := e.cachedArticle(ctx, key, maxAge, hasMaxAge, cutoff, snapshot); hit {
+		return art, 0, nil
+	}
+	// A snapshot read should find a page cached under either depth: the capture
+	// depth is an implementation detail of how the page was fetched, not part of
+	// what the caller asked to replay.
+	if snapshot {
+		other := "advanced"
+		if depth == "advanced" {
+			other = "basic"
+		}
+		if art, hit := e.cachedArticle(ctx, cache.URLKey(rawURL, other, variant, e.cfg.CacheVersion), maxAge, hasMaxAge, cutoff, true); hit {
+			return art, 0, nil
 		}
 	}
 	if hasMaxAge && maxAge < 0 {
@@ -506,4 +509,29 @@ func tierName(tier int) string {
 	default:
 		return "http"
 	}
+}
+
+// cachedArticle reads one page key and applies the freshness and snapshot rules. A
+// page fetched after the snapshot cutoff counts as absent: it did not exist when the
+// snapshot was taken, and serving it would leak newer data into an eval.
+func (e *Extractor) cachedArticle(ctx context.Context, key string, maxAge int, hasMaxAge bool, cutoff time.Time, snapshot bool) (*Article, bool) {
+	b, ok := e.cache.Get(ctx, key)
+	if !ok {
+		return nil, false
+	}
+	var cp cachedPage
+	if err := json.Unmarshal(b, &cp); err != nil || !cacheFresh(cp, maxAge, hasMaxAge) {
+		return nil, false
+	}
+	if snapshot && cp.FetchedAt.After(cutoff) {
+		return nil, false
+	}
+	if e.metrics != nil {
+		e.metrics.Extractions.WithLabelValues("cache", "hit").Inc()
+	}
+	return &Article{
+		Title: cp.Title, Byline: cp.Byline, SiteName: cp.SiteName, Excerpt: cp.Excerpt,
+		Language: cp.Language, Markdown: cp.Markdown, Text: cp.Text, Images: cp.Images,
+		Links: cp.Links, Length: len(cp.Markdown), PublishedDate: cp.PublishedDate,
+	}, true
 }

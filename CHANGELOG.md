@@ -39,6 +39,15 @@ a live model.
   event instead of a truncated body. The pipeline, cache key and billing are
   unchanged.
 
+- **Snapshots.** `search_depth: "snapshot"` with `snapshot_id: YYYYMMDD` replays a
+  search captured on that date and never touches discovery or the live web;
+  `extract_depth: "snapshot"` does the same for extraction, cache-only and bounded by
+  the capture day. Missing dates answer 404 instead of substituting fresh data.
+- **Guardrails.** `PII_BLOCK` refuses queries carrying an email, phone, card, SSN or
+  IBAN before they reach an engine, with a typed error and `X-PII-Detected`;
+  `INJECTION_SCAN` labels fetched content that tries to steer a model and
+  `INJECTION_BLOCK` drops it. Both are heuristics and both are configurable.
+
 ### Changed
 
 - Answers are grounded in the source title, URL and a 1,200-character excerpt
