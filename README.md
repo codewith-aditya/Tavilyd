@@ -61,6 +61,9 @@ never padded with junk.</td></tr>
 <tr><td><strong>Extraction that survives</strong></td><td>Two-tier fetch (HTTP → headless Chromium), readability
 cleanup, markdown/text output, <code>format=json</code> with a caller-supplied JSON Schema, 24 h page cache, SSRF guard
 with a pinned-IP dialer and per-redirect re-validation.</td></tr>
+<tr><td><strong>Egress you control</strong></td><td>Optional proxy engine: a rotating gateway or a proxy list file, three routing policies
+(<code>direct_first</code>, <code>proxy_first</code>, <code>always</code>), per-host rules, per-host failure memory, and a
+CONNECT relay (<code>cmd/proxyrelay</code>) for the Chromium tier. An unhealthy pool degrades to direct instead of failing a request.</td></tr>
 <tr><td><strong>Map &amp; crawl</strong></td><td>Concurrent BFS, conservative robots.txt merge, sitemap + sitemap-index
 seeding, LLM URL scoring with a keyword fallback, per-caller concurrency cap.</td></tr>
 <tr><td><strong>Research agent</strong></td><td>Plan → search → read → reflect → write with SSE streaming, Redis-backed

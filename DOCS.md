@@ -575,6 +575,68 @@ A value the declared type cannot hold is also `null`: asking for `title` as an
 `integer` returns `null` instead of a coerced string, and a value outside a declared
 `enum` is dropped rather than sent.
 
+## Proxy rotation
+
+Extraction can leave through a proxy pool instead of the box's own address. The
+engine is off by default; when it is on, a failed pool never fails a request - it
+degrades to a direct connection.
+
+| `PROXY_MODE` | What it means |
+|---|---|
+| `off` (default) | every request goes direct |
+| `rotating` | one gateway endpoint (`PROXY_ENDPOINT`); sticky sessions via `PROXY_STICKY_TEMPLATE`, TLS verification relaxed only by `PROXY_TLS_INSECURE` |
+| `list` | `PROXY_LIST_FILE` with one proxy URL per line (`http(s)://` or `socks5://`, `#` comments), watched and hot-reloaded on change |
+
+`PROXY_POLICY` decides when a proxy is used:
+
+| Policy | Behaviour |
+|---|---|
+| `direct_first` (default) | direct; the pool is used only for hosts that have blocked direct before (failure memory) or after the single retry |
+| `proxy_first` | proxy when the pool is healthy, direct otherwise |
+| `always` | every extraction routed through the pool; a host rule can still force direct |
+
+Host rules are a small file (`PROXY_HOST_RULES`), either `host: direct|proxy`
+lines with `#` comments or a JSON object of the same pairs. The first exact host
+match wins:
+
+```yaml
+# docs hosts are fast and friendly; keep them direct
+docs.python.org: direct
+go.dev: direct
+# these block datacenter addresses
+google.com: proxy
+```
+
+Rules match the exact host name (lowercased, trailing dot stripped). A direct
+request that comes back blocked is retried once through the pool
+(`PROXY_MAX_RETRIES`, 0-3), and the host is remembered for
+`PROXY_HOST_MEMORY_TTL` so the next attempt starts on the working route.
+
+| Env | Default | Notes |
+|---|---|---|
+| `PROXY_ENDPOINT` | - | required for `rotating`; `http(s)://` or `socks5://` with credentials in the URL |
+| `PROXY_STICKY_TEMPLATE` | - | per-key session template for gateways that rotate by username |
+| `PROXY_LIST_FILE` | - | required for `list`; file watcher reloads it without a restart |
+| `PROXY_CONNECT_TIMEOUT` | `2s` | dial timeout; the request deadline still wins |
+| `PROXY_FETCH_TIMEOUT_EXTRA` | `1s` | headroom added to the fetch deadline when proxying |
+| `PROXY_MAX_RETRIES` | `1` | direct-to-proxy retries, clamped to 3, never a loop |
+| `PROXY_MAX_CONNS_PER_PROXY` | `64` | per-entry connection cap; the pool does not melt a single upstream |
+| `PROXY_TLS_INSECURE` | `false` | skip verification for a self-signed gateway; never for the target site |
+| `PROXY_SEARXNG` | `off` | also route discovery through the pool (`SEARXNG_PROXY_URL` points at the proxied instance) |
+
+The Chromium tier cannot use `HTTP_PROXY`; it dials the in-network relay
+(`cmd/proxyrelay`, compose service `proxyrelay`, port 8888, no auth, not
+published). The relay applies the same policy per navigation and refuses private
+targets, so a page cannot use it to reach the metadata service.
+
+Metrics: `tavilyd_proxy_pool_size{state="total|healthy"}` and the per-request route reason
+are exposed on the internal listener; `/health` lists `proxy` under optional
+dependencies with the pool snapshot.
+
+**Caveat**: a residential pool is a sub-processor. Say so in your privacy policy
+before enabling one, and keep host rules for the sites that asked you not to
+proxy.
+
 ## `/research`
 
 ```bash
