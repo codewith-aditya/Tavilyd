@@ -175,6 +175,7 @@ startup. Defaults from `internal/config/config.go` plus compose-only vars.
 | `RESEARCH_CREATE_STATUS` | `200` |
 | `RESEARCH_DEADLINE_MINI` | `90*s` |
 | `RESEARCH_DEADLINE_PRO` | `300*s` |
+| `RESEARCH_SYNTHESIS_TIMEOUT` | `180*s` |
 | `RESEARCH_ENABLED` | `set when LLM_BASE_URL is set` |
 | `RESEARCH_JOB_TTL` | `30*m` |
 | `RESEARCH_MAX_JOBS` | `500` (maximum `100000`; 0 disables the cap) |

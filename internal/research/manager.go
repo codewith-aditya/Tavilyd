@@ -370,6 +370,7 @@ func (m *Manager) run(job *Job) {
 		deadline = m.cfg.ResearchDeadlinePro
 	}
 	tier.Deadline = deadline
+	tier.Synthesis = m.cfg.ResearchSynthesisTimeout
 	tier.MaxLLM = m.cfg.ResearchMaxLLMCallsMini
 	tier.MaxTokens = m.cfg.ResearchMaxTokensMini
 	tier.Pages = m.cfg.ResearchMaxPagesMini

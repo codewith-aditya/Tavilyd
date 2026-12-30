@@ -241,8 +241,13 @@ func (e *Engine) RunWith(ctx context.Context, job *Job, apply JobWriter, emit fu
 
 	e.progress("writing", "synthesising the report")
 	// Synthesis gets its own grace window so a consumed deadline still produces
-	// a report from the notes gathered so far.
-	writeCtx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	// a report from the notes gathered so far. The default is deliberately
+	// generous: an 8B model on a busy GPU can take well over a minute to write.
+	grace := e.tier.Synthesis
+	if grace <= 0 {
+		grace = 180 * time.Second
+	}
+	writeCtx, cancel := context.WithTimeout(context.Background(), grace)
 	defer cancel()
 	if job.Schema != nil {
 		raw, err := e.writeJSON(writeCtx, job.Input, sources, job.Schema)

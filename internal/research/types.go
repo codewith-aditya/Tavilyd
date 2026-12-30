@@ -245,11 +245,14 @@ type Event struct {
 
 // Tier budgets.
 type Tier struct {
-	Name        string
-	Rounds      int
-	Queries     int
-	Pages       int
-	Deadline    time.Duration
+	Name     string
+	Rounds   int
+	Queries  int
+	Pages    int
+	Deadline time.Duration
+	// Synthesis bounds the final write call. Zero falls back to a safe default
+	// so a Tier built by a test keeps working without the manager.
+	Synthesis   time.Duration
 	MaxLLM      int
 	MaxTokens   int
 	ReportMin   int

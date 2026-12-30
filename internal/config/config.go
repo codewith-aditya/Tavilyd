@@ -234,20 +234,24 @@ type Config struct {
 	ExtractLLMTimeout time.Duration
 
 	// Research
-	ResearchEnabled         bool
-	ResearchWorkers         int
-	ResearchQueue           int
-	ResearchResultTTL       time.Duration
-	ResearchMaxJobsPerKey   int
-	ResearchDeadlineMini    time.Duration
-	ResearchDeadlinePro     time.Duration
-	ResearchMaxLLMCallsMini int
-	ResearchMaxLLMCallsPro  int
-	ResearchMaxPagesMini    int
-	ResearchMaxPagesPro     int
-	ResearchMaxTokensMini   int
-	ResearchMaxTokensPro    int
-	ResearchCreateStatus    int
+	ResearchEnabled       bool
+	ResearchWorkers       int
+	ResearchQueue         int
+	ResearchResultTTL     time.Duration
+	ResearchMaxJobsPerKey int
+	ResearchDeadlineMini  time.Duration
+	ResearchDeadlinePro   time.Duration
+	// ResearchSynthesisTimeout bounds the final report/JSON call. It is a
+	// separate grace window: the research loop deadline may already be spent,
+	// and a slow local model still needs time to write its findings down.
+	ResearchSynthesisTimeout time.Duration
+	ResearchMaxLLMCallsMini  int
+	ResearchMaxLLMCallsPro   int
+	ResearchMaxPagesMini     int
+	ResearchMaxPagesPro      int
+	ResearchMaxTokensMini    int
+	ResearchMaxTokensPro     int
+	ResearchCreateStatus     int
 	// ResearchJobTTL bounds the manager's in-memory job map: a job is evicted
 	// this long after it reached a terminal status. It is unrelated to
 	// ResearchResultTTL, which expires the Redis copy that GET falls back to.
@@ -456,7 +460,7 @@ func LoadFrom(getenv func(string) string) (*Config, error) {
 		LLMModel:           p.str("LLM_MODEL", "Qwen3.8-27B-FP8"),
 		LLMContextTokens:   p.int("LLM_CONTEXT_TOKENS", 32768),
 		LLMMaxOutputTokens: p.int("LLM_MAX_OUTPUT_TOKENS", 2048),
-		LLMTimeout:         p.dur("LLM_TIMEOUT", 60*time.Second),
+		LLMTimeout:         p.dur("LLM_TIMEOUT", 180*time.Second),
 		LLMConnectTimeout:  p.dur("LLM_CONNECT_TIMEOUT", 5*time.Second),
 		LLMHealthTimeout:   p.dur("LLM_HEALTH_TIMEOUT", 5*time.Second),
 		LLMAnswerTimeout:   p.dur("LLM_ANSWER_TIMEOUT", 1500*time.Millisecond),
@@ -466,22 +470,23 @@ func LoadFrom(getenv func(string) string) (*Config, error) {
 		ExtractLLM:         p.onoff("EXTRACT_LLM", true),
 		ExtractLLMTimeout:  p.dur("EXTRACT_LLM_TIMEOUT", 20*time.Second),
 
-		ResearchEnabled:         p.boolean("RESEARCH_ENABLED", llmBase != ""),
-		ResearchWorkers:         p.int("RESEARCH_WORKERS", 2),
-		ResearchQueue:           p.int("RESEARCH_QUEUE", 16),
-		ResearchResultTTL:       p.dur("RESEARCH_RESULT_TTL", 24*time.Hour),
-		ResearchJobTTL:          p.dur("RESEARCH_JOB_TTL", 30*time.Minute),
-		ResearchMaxJobs:         p.int("RESEARCH_MAX_JOBS", 500),
-		ResearchMaxJobsPerKey:   p.int("RESEARCH_MAX_JOBS_PER_KEY", 2),
-		ResearchDeadlineMini:    p.dur("RESEARCH_DEADLINE_MINI", 90*time.Second),
-		ResearchDeadlinePro:     p.dur("RESEARCH_DEADLINE_PRO", 300*time.Second),
-		ResearchMaxLLMCallsMini: p.int("RESEARCH_MAX_LLM_CALLS_MINI", 12),
-		ResearchMaxLLMCallsPro:  p.int("RESEARCH_MAX_LLM_CALLS_PRO", 40),
-		ResearchMaxPagesMini:    p.int("RESEARCH_MAX_PAGES_MINI", 8),
-		ResearchMaxPagesPro:     p.int("RESEARCH_MAX_PAGES_PRO", 20),
-		ResearchCreateStatus:    p.int("RESEARCH_CREATE_STATUS", 200),
-		ResearchMaxTokensMini:   p.int("RESEARCH_MAX_TOKENS_MINI", 40000),
-		ResearchMaxTokensPro:    p.int("RESEARCH_MAX_TOKENS_PRO", 120000),
+		ResearchEnabled:          p.boolean("RESEARCH_ENABLED", llmBase != ""),
+		ResearchWorkers:          p.int("RESEARCH_WORKERS", 2),
+		ResearchQueue:            p.int("RESEARCH_QUEUE", 16),
+		ResearchResultTTL:        p.dur("RESEARCH_RESULT_TTL", 24*time.Hour),
+		ResearchJobTTL:           p.dur("RESEARCH_JOB_TTL", 30*time.Minute),
+		ResearchMaxJobs:          p.int("RESEARCH_MAX_JOBS", 500),
+		ResearchMaxJobsPerKey:    p.int("RESEARCH_MAX_JOBS_PER_KEY", 2),
+		ResearchDeadlineMini:     p.dur("RESEARCH_DEADLINE_MINI", 90*time.Second),
+		ResearchDeadlinePro:      p.dur("RESEARCH_DEADLINE_PRO", 300*time.Second),
+		ResearchSynthesisTimeout: p.dur("RESEARCH_SYNTHESIS_TIMEOUT", 180*time.Second),
+		ResearchMaxLLMCallsMini:  p.int("RESEARCH_MAX_LLM_CALLS_MINI", 12),
+		ResearchMaxLLMCallsPro:   p.int("RESEARCH_MAX_LLM_CALLS_PRO", 40),
+		ResearchMaxPagesMini:     p.int("RESEARCH_MAX_PAGES_MINI", 8),
+		ResearchMaxPagesPro:      p.int("RESEARCH_MAX_PAGES_PRO", 20),
+		ResearchCreateStatus:     p.int("RESEARCH_CREATE_STATUS", 200),
+		ResearchMaxTokensMini:    p.int("RESEARCH_MAX_TOKENS_MINI", 40000),
+		ResearchMaxTokensPro:     p.int("RESEARCH_MAX_TOKENS_PRO", 120000),
 
 		SemanticEnabled:  p.boolean("SEMANTIC_ENABLED", true),
 		EmbeddingsURL:    p.str("EMBEDDINGS_URL", ""),
@@ -809,6 +814,9 @@ func (c *Config) validate(p *parser) {
 		}
 		if c.ResearchDeadlineMini <= 0 || c.ResearchDeadlinePro < c.ResearchDeadlineMini {
 			p.fail("research deadlines must be > 0 and PRO >= MINI")
+		}
+		if c.ResearchSynthesisTimeout < 10*time.Second || c.ResearchSynthesisTimeout > 30*time.Minute {
+			p.fail("RESEARCH_SYNTHESIS_TIMEOUT must be within [10s,30m]")
 		}
 	}
 	if c.MaxRedirects < 0 || c.MaxRedirects > 20 {
