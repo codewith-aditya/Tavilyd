@@ -47,7 +47,7 @@ func (s *Server) HandleScreenshot(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, errScreenshotUnavailable)
 		return
 	}
-	req := body.Request.Normalized()
+	req := body.Normalized()
 	if err := req.Validate(); err != nil {
 		s.fail(w, r, Errorf(http.StatusBadRequest, "%s", err.Error()))
 		return

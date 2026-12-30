@@ -135,12 +135,12 @@ func (s *semanticIndex) checkDim(vecs [][]float32) error {
 		return nil
 	}
 	for {
-		switch known := int(s.dim.Load()); {
-		case known == 0:
+		switch known := int(s.dim.Load()); known {
+		case 0:
 			if s.dim.CompareAndSwap(0, int64(width)) {
 				return nil
 			}
-		case known == width:
+		case width:
 			return nil
 		default:
 			return fmt.Errorf("semantic: embedder returned %d-dimension vectors but the first response defined %d; a different EMBEDDINGS_MODEL needs a fresh index (move VECTOR_PATH aside or restart with VECTOR_STORE=memory)", width, known)
