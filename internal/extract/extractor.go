@@ -183,6 +183,20 @@ func (e *Extractor) fetchAndParse(ctx context.Context, rawURL, depth string, inc
 
 	var art *Article
 	if err1 == nil {
+		if isPDFResponse(page.FinalURL, page.ContentType, page.Body) {
+			// A PDF is not HTML: readability would turn the binary into noise,
+			// and tier 2 would download the same file again, because Chromium
+			// renders a PDF in its own viewer rather than in the DOM. The HTTP
+			// tier is the only tier that can read one, so a failure ends here.
+			art, err = e.parsePDFArticle(page)
+			if art != nil {
+				art.HTTPStatus, art.RawBytes = page.Status, len(page.Body)
+			}
+			if err != nil {
+				return nil, 1, err
+			}
+			return art, 1, nil
+		}
 		art, err = ParseHTML(page.Body, page.FinalURL, page.ContentType, ParseOptions{
 			Format: "markdown", IncludeImages: includeImages, MaxChars: 1 << 20, Cleaner: e.cleaner,
 		})

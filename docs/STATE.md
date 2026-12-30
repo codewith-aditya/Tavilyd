@@ -36,13 +36,14 @@ auto→basic, deep→advanced; `numResults` capped at 20) and returns Exa's enve
 `costDollars.total=0`, and use an 8 s deadline (Tavily keeps 6 s) so per-result
 image extraction can finish.
 
-Semantic layer (P0): pages fetched by `/extract` or `/exa/contents` are embedded
-(hash embedder unless `EMBEDDINGS_URL` is set) into a per-replica in-memory
-index; `type`: neural|auto|deep blends cosine against the lexical score with
+Semantic layer (P1): pages fetched by `/extract` or `/exa/contents` are embedded
+(hash embedder unless `EMBEDDINGS_URL` is set) into a per-replica index that is
+in memory by default or a gob snapshot when `VECTOR_STORE=file` (`VECTOR_PATH`);
+`type`: neural|auto|deep blends cosine against the lexical score with
 `SEMANTIC_WEIGHT` and reports `resolvedSearchType`; `/exa/findSimilar` returns
 neighbours of an indexed URL or query and answers 404 for a URL that was never
-fetched. `/search` ranking is unchanged. The index is process-local: a sibling
-replica has its own. See docs/semantic-layer.md.
+fetched. `/search` ranking is unchanged. The index stays per replica even with a
+file: one file per process, no shared volume. See docs/semantic-layer.md.
 
 Data flow for `/search`: auth → rate limit → cache (LRU/Redis, single-flight) →
 SearXNG discovery (direct, fallback proxy instance) → hedged tier-1 extraction
@@ -127,6 +128,9 @@ startup. Defaults from `internal/config/config.go` plus compose-only vars.
 | `LLM_THINKING` | `"auto"` |
 | `LLM_TIMEOUT` | `60*s` |
 | `LOG_LEVEL` | `slog.LevelInfo` |
+| `INDEX_ENABLED` | `false` (on/off; on requires `INDEX_PATH`, see [index.md](index.md)) |
+| `INDEX_MAX_PAGES` | `50000` (100..1000000, oldest fetch evicted first) |
+| `INDEX_PATH` | `""` (gob file, created on the first seed) |
 | `LRU_ENTRIES` | `2000` |
 | `MAX_CHUNKS_PER_PAGE` | `24` |
 | `MAX_CHUNKS_TOTAL` | `200` |
@@ -214,6 +218,8 @@ startup. Defaults from `internal/config/config.go` plus compose-only vars.
 | `TEI_TIMEOUT` | `1500*ms` |
 | `TEI_URL` | `"http://reranker:80"` |
 | `TOKEN_SAFETY_MARGIN` | `1.15` |
+| `VECTOR_PATH` | `""` (required when `VECTOR_STORE=file`) |
+| `VECTOR_STORE` | `memory` (or `file`) |
 | `HF_TOKEN` | `(empty)` |
 | `JUDGE_TMPL` | `scripts/judge_relevance.tmpl` |
 | `MCP_API_KEY` | `uses API_KEY when set` |

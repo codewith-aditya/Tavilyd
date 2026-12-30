@@ -23,11 +23,13 @@ import (
 	"github.com/astralabs/tavilyd/internal/config"
 	"github.com/astralabs/tavilyd/internal/embed"
 	"github.com/astralabs/tavilyd/internal/extract"
+	"github.com/astralabs/tavilyd/internal/index"
 	"github.com/astralabs/tavilyd/internal/llm"
 	"github.com/astralabs/tavilyd/internal/observability"
 	"github.com/astralabs/tavilyd/internal/proxy"
 	"github.com/astralabs/tavilyd/internal/rerank"
 	"github.com/astralabs/tavilyd/internal/research"
+	"github.com/astralabs/tavilyd/internal/screenshot"
 	"github.com/astralabs/tavilyd/internal/search"
 	"github.com/astralabs/tavilyd/internal/security"
 	"github.com/astralabs/tavilyd/internal/snippet"
@@ -96,6 +98,17 @@ type Server struct {
 	engineCooldown  map[string]time.Time
 	llmProbe        *llmHealth
 	started         time.Time
+	// indexer is the local mini-index that answers index_only searches. Nil when
+	// INDEX_ENABLED is off; index_only then answers 200 with an empty list.
+	indexer *index.Index
+	// fetcher is the page fetch POST /index drives. It defaults to extractor.
+	fetcher PageFetcher
+	// capturer renders POST /screenshot. Nil answers 503 instead of pretending a
+	// browser is available.
+	capturer screenshot.Capturer
+	// guard is the same SSRF guard the extractor and the capturer dial with. It is
+	// consulted only to refuse a private address literal before a render is wasted.
+	guard *security.Guard
 }
 
 // Deps is the constructor input for Server.
@@ -127,6 +140,18 @@ type Deps struct {
 	Research    ResearchManager
 	LLM         *llm.Client
 	Usage       UsageStore
+	// Indexer is the local mini-index. Nil means the feature is off, which is a
+	// supported deployment rather than a misconfiguration.
+	Indexer *index.Index
+	// Fetcher overrides the extractor for POST /index. Nil uses Extractor; the
+	// field exists so the seeding handler can be tested without a network fetch.
+	Fetcher PageFetcher
+	// Screenshot renders POST /screenshot. Nil leaves the endpoint answering 503,
+	// which is what a deployment with no browser should say.
+	Screenshot screenshot.Capturer
+	// Guard is the SSRF guard the extractor and the capturer dial with. Optional:
+	// with nil, the pre-check on address literals uses the default rules only.
+	Guard *security.Guard
 }
 
 // NewServer builds the HTTP layer.
@@ -139,7 +164,15 @@ func NewServer(d Deps) *Server {
 		concurrency: d.Concurrency,
 		limiter:     d.Limiter, proxy: d.Proxy,
 		research: d.Research, llm: d.LLM, usage: d.Usage, started: time.Now(),
+		capturer: d.Screenshot, guard: d.Guard,
 		engineCooldown: map[string]time.Time{},
+		indexer:        d.Indexer,
+	}
+	// A typed nil *extract.Extractor stored in the interface is not a nil
+	// interface, so the fallback is decided here rather than in the handlers.
+	srv.fetcher = d.Fetcher
+	if srv.fetcher == nil && d.Extractor != nil {
+		srv.fetcher = d.Extractor
 	}
 	if d.LLM != nil && d.Config != nil {
 		srv.llmProbe = newLLMHealth(d.LLM.Probe, d.Config.LLMHealthTimeout, 30*time.Second)
@@ -282,6 +315,14 @@ func (s *Server) HandleSearch(w http.ResponseWriter, r *http.Request) {
 		quotaCost = 2
 	}
 	if !s.enforceQuota(r.Context(), w, r, quotaCost) {
+		return
+	}
+
+	if v.IndexOnly {
+		// The point of the flag is answering without a third-party engine, so this
+		// branch returns before discovery is even reachable: zero hits is a valid
+		// answer, never a reason to fall back.
+		s.serveIndexOnly(w, r, v, start)
 		return
 	}
 

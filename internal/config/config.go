@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -89,6 +90,14 @@ type Config struct {
 	BrowserMaxTabs       int
 	BrowserIdleTimeout   time.Duration
 	BrowserBreaker       BreakerConfig
+	// PDF extraction. A PDF fetched by /extract or /crawl is parsed rather than
+	// run through readability. PDFMaxPages caps the work per document (0 reads
+	// every page up to the parser's own ceiling) and PDFMaxBytes caps the
+	// download; the fetch tier's FETCH_MAX_BYTES still applies first, so a PDF
+	// larger than that is rejected before it reaches the parser.
+	PDFEnabled  bool
+	PDFMaxPages int
+	PDFMaxBytes int64
 
 	// Browsing runtime (the bounded session a research agent drives). It is
 	// deliberately separate from the BROWSER_* extraction tier above: one is a
@@ -107,6 +116,19 @@ type Config struct {
 	// BrowseMaxSessions caps concurrent browsing sessions per process. Each one
 	// is a Chromium tab, so this is a memory and abuse ceiling, not a queue size.
 	BrowseMaxSessions int
+
+	// Screenshots (POST /screenshot). They reuse BROWSER_URL but keep their own
+	// budget: a full-page render legitimately takes seconds, while the extraction
+	// tier's timeout is sized for a DOM dump.
+	ScreenshotEnabled bool
+	// ScreenshotTTL is how long a rendered PNG is served from the cache. 0
+	// disables caching, so every request pays for a fresh render.
+	ScreenshotTTL time.Duration
+	// ScreenshotTimeout is the hard ceiling of one capture, navigation included.
+	ScreenshotTimeout time.Duration
+	// ScreenshotMaxBytes drops a capture larger than this instead of truncating
+	// it: half a PNG is not an image.
+	ScreenshotMaxBytes int64
 
 	// Reranking
 	TEIURL         string
@@ -253,6 +275,25 @@ type Config struct {
 	SemanticIndexTTL time.Duration
 	// SemanticMaxDocs bounds the per-replica index.
 	SemanticMaxDocs int
+	// VectorStore selects the index backend: "memory" keeps it in this process,
+	// "file" writes it to VectorPath so a restart does not empty it. Neither
+	// needs a service; a shared backend (pgvector) is the Store interface's job,
+	// not a third value here.
+	VectorStore string
+	// VectorPath is the gob file VECTOR_STORE=file reads and writes. Required in
+	// that mode: a file store with no path would silently be a memory store.
+	VectorPath string
+
+	// Local mini-index: a gob-backed BM25 index of pages the operator seeded
+	// with POST /index. Off by default - it is an opt-in corpus, not a web
+	// index - and INDEX_PATH is required when it is on. See docs/index.md.
+	IndexEnabled bool
+	// IndexPath is the gob file that holds the corpus. It is created on the
+	// first seed and replaced atomically on every save.
+	IndexPath string
+	// IndexMaxPages caps stored documents; the oldest fetched page is evicted
+	// first, so the cap is also the memory ceiling.
+	IndexMaxPages int
 
 	// Observability
 	LogLevel     slog.Level
@@ -344,6 +385,9 @@ func LoadFrom(getenv func(string) string) (*Config, error) {
 			Interval:    p.dur("BROWSER_BREAKER_INTERVAL", 30*time.Second),
 			Timeout:     p.dur("BROWSER_BREAKER_TIMEOUT", 15*time.Second),
 		},
+		PDFEnabled:  p.onoff("PDF_ENABLED", true),
+		PDFMaxPages: p.int("PDF_MAX_PAGES", 200),
+		PDFMaxBytes: p.bytes("PDF_MAX_BYTES", 20<<20),
 
 		BrowseEnabled:      p.onoff("BROWSE_ENABLED", true),
 		BrowseMaxSteps:     p.int("BROWSE_MAX_STEPS", 12),
@@ -351,6 +395,11 @@ func LoadFrom(getenv func(string) string) (*Config, error) {
 		BrowseMaxBytes:     p.bytes("BROWSE_MAX_BYTES", 2<<20),
 		BrowseAllowedHosts: p.list("BROWSE_ALLOWED_HOSTS", nil),
 		BrowseMaxSessions:  p.int("BROWSE_MAX_SESSIONS", 2),
+
+		ScreenshotEnabled:  p.onoff("SCREENSHOT_ENABLED", true),
+		ScreenshotTTL:      p.dur("SCREENSHOT_TTL", 10*time.Minute),
+		ScreenshotTimeout:  p.dur("SCREENSHOT_TIMEOUT", 20*time.Second),
+		ScreenshotMaxBytes: p.bytes("SCREENSHOT_MAX_BYTES", 8<<20),
 
 		TEIURL:            p.str("TEI_URL", "http://reranker:80"),
 		TEITimeout:        p.dur("TEI_TIMEOUT", 1500*time.Millisecond),
@@ -441,6 +490,12 @@ func LoadFrom(getenv func(string) string) (*Config, error) {
 		SemanticWeight:   p.float("SEMANTIC_WEIGHT", 0.35),
 		SemanticIndexTTL: p.dur("SEMANTIC_INDEX_TTL", 24*time.Hour),
 		SemanticMaxDocs:  p.int("SEMANTIC_MAX_DOCS", 5000),
+		VectorStore:      strings.ToLower(p.str("VECTOR_STORE", "memory")),
+		VectorPath:       p.str("VECTOR_PATH", ""),
+
+		IndexEnabled:  p.onoff("INDEX_ENABLED", false),
+		IndexPath:     p.str("INDEX_PATH", ""),
+		IndexMaxPages: p.int("INDEX_MAX_PAGES", 50000),
 
 		LogLevel:     p.level("LOG_LEVEL", slog.LevelInfo),
 		MetricsAddr:  p.str("METRICS_ADDR", "127.0.0.1:9090"),
@@ -574,11 +629,31 @@ func (c *Config) validate(p *parser) {
 			p.fail("BROWSE_ALLOWED_HOSTS entry %q: %v", entry, err)
 		}
 	}
+	// Checked even when SCREENSHOT_ENABLED is off, for the same reason as the
+	// BROWSE_* values above: a typo is named at startup instead of at the first
+	// request that happens to need the value.
+	if c.ScreenshotTTL < 0 || c.ScreenshotTTL > 24*time.Hour {
+		p.fail("SCREENSHOT_TTL must be within [0,24h]; 0 disables screenshot caching")
+	}
+	if c.ScreenshotTimeout < 5*time.Second || c.ScreenshotTimeout > 60*time.Second {
+		p.fail("SCREENSHOT_TIMEOUT must be within [5s,60s]")
+	}
+	if c.ScreenshotMaxBytes < 64<<10 || c.ScreenshotMaxBytes > 16<<20 {
+		p.fail("SCREENSHOT_MAX_BYTES must be within [64KiB,16MiB]")
+	}
 	if c.FetchBasicTimeout <= 0 || c.FetchAdvancedTimeout <= 0 || c.FetchTotalTimeout <= 0 {
 		p.fail("fetch timeouts must be > 0")
 	}
 	if c.FetchMaxBytes < 64<<10 {
 		p.fail("FETCH_MAX_BYTES must be >= 64KiB")
+	}
+	// Checked even when PDF_ENABLED is off: a bad number is a typo, and the
+	// startup error names it, whereas the first PDF is silent.
+	if c.PDFMaxPages < 0 || c.PDFMaxPages > 2000 {
+		p.fail("PDF_MAX_PAGES must be within [0,2000]; 0 reads every page")
+	}
+	if c.PDFMaxBytes < 1<<20 || c.PDFMaxBytes > 100<<20 {
+		p.fail("PDF_MAX_BYTES must be within [1MiB,100MiB]")
 	}
 	if u, err := url.Parse(c.TEIURL); err != nil || u.Host == "" {
 		p.fail("TEI_URL must be an absolute URL")
@@ -748,6 +823,41 @@ func (c *Config) validate(p *parser) {
 	if c.SemanticMaxDocs < 1 || c.SemanticMaxDocs > 1000000 {
 		p.fail("SEMANTIC_MAX_DOCS must be between 1 and 1000000")
 	}
+	// Checked even when the index is off: these are typos, and the startup error
+	// names them while an eviction at run time is silent.
+	if c.IndexMaxPages < 100 || c.IndexMaxPages > 1000000 {
+		p.fail("INDEX_MAX_PAGES must be between 100 and 1000000")
+	}
+	if c.IndexEnabled && c.IndexPath == "" {
+		p.fail("INDEX_PATH is required when INDEX_ENABLED=on")
+	}
+	if c.IndexEnabled {
+		// Fail on a path whose directory does not exist: the index would come up
+		// empty on every restart and lose every seed without a single error. Only
+		// checked when on, so a value left in the environment for a disabled
+		// feature cannot stop the server.
+		dir := filepath.Dir(c.IndexPath)
+		if info, err := os.Stat(dir); err != nil {
+			p.fail("INDEX_PATH directory: %v", err)
+		} else if !info.IsDir() {
+			p.fail("INDEX_PATH directory %q is not a directory", dir)
+		}
+		if info, err := os.Stat(c.IndexPath); err == nil && info.IsDir() {
+			p.fail("INDEX_PATH must be a file, not a directory")
+		}
+	}
+	switch c.VectorStore {
+	case "memory", "file":
+	default:
+		p.fail("VECTOR_STORE must be one of: memory, file")
+	}
+	if c.VectorStore == "file" {
+		if c.VectorPath == "" {
+			p.fail("VECTOR_PATH is required when VECTOR_STORE=file")
+		} else if info, err := os.Stat(c.VectorPath); err == nil && info.IsDir() {
+			p.fail("VECTOR_PATH must name a file, not the directory %s", c.VectorPath)
+		}
+	}
 	if c.EmbeddingsURL != "" {
 		if u, err := url.Parse(c.EmbeddingsURL); err != nil || u.Host == "" ||
 			(u.Scheme != "http" && u.Scheme != "https") {
@@ -790,6 +900,7 @@ func (c *Config) Redacted() map[string]any {
 		"browser": c.BrowserURL, "redis": strings.SplitN(c.RedisURL, "@", 2)[len(strings.SplitN(c.RedisURL, "@", 2))-1],
 		"fetch_concurrency": c.FetchConcurrency, "browser_max_tabs": c.BrowserMaxTabs,
 		"extract_llm": c.ExtractLLM, "extract_llm_timeout": c.ExtractLLMTimeout.String(),
+		"pdf_enabled": c.PDFEnabled, "pdf_max_pages": c.PDFMaxPages, "pdf_max_bytes": c.PDFMaxBytes,
 		"proxy_mode": c.ProxyMode, "proxy_policy": c.ProxyPolicy, "pii_block": c.PIIBlock,
 		// The browsing runtime is logged in full: none of these values is a
 		// secret, and a wrong host allowlist is the first thing to check when
@@ -797,11 +908,22 @@ func (c *Config) Redacted() map[string]any {
 		"browse_enabled": c.BrowseEnabled, "browse_max_steps": c.BrowseMaxSteps,
 		"browse_budget": c.BrowseBudget.String(), "browse_max_bytes": c.BrowseMaxBytes,
 		"browse_allowed_hosts": c.BrowseAllowedHosts, "browse_max_sessions": c.BrowseMaxSessions,
+		// Screenshot knobs are not secrets, and a 503 on /screenshot is usually a
+		// wrong SCREENSHOT_ENABLED/BROWSER_URL pair: log both halves of the answer.
+		"screenshot_enabled": c.ScreenshotEnabled, "screenshot_ttl": c.ScreenshotTTL.String(),
+		"screenshot_timeout": c.ScreenshotTimeout.String(), "screenshot_max_bytes": c.ScreenshotMaxBytes,
 		// The embeddings URL and model are safe to log; EMBEDDINGS_API_KEY is
 		// never included, only whether one is set, and credentials embedded in
 		// the URL are stripped because a token in a URL is still a token.
 		"semantic_enabled": c.SemanticEnabled, "embeddings": redactURLCredentials(c.EmbeddingsURL),
 		"embeddings_model": c.EmbeddingsModel, "embeddings_auth": c.EmbeddingsAPIKey != "",
+		// The index path is an operator-supplied file name, not a credential, and
+		// it is the first thing to check when a seed does not survive a restart.
+		"index_enabled": c.IndexEnabled, "index_path": c.IndexPath,
+		"index_max_pages": c.IndexMaxPages,
+		// The vector store choice is operator-facing, not secret: a wrong path is
+		// the first thing to check when a restart comes back with an empty index.
+		"vector_store": c.VectorStore, "vector_path": c.VectorPath, "vector_max_docs": c.SemanticMaxDocs,
 	}
 }
 

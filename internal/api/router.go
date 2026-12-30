@@ -7,6 +7,7 @@ func (s *Server) Router() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /search", s.HandleSearch)
 	mux.HandleFunc("POST /extract", s.HandleExtract)
+	mux.HandleFunc("POST /screenshot", s.HandleScreenshot)
 	mux.HandleFunc("POST /exa/search", s.HandleExaSearch)
 	mux.HandleFunc("POST /exa/contents", s.HandleExaContents)
 	mux.HandleFunc("POST /exa/findSimilar", s.HandleExaFindSimilar)
@@ -22,6 +23,17 @@ func (s *Server) Router() http.Handler {
 	mux.Handle("POST /crawl", s.keyConcurrency(http.HandlerFunc(s.HandleCrawl)))
 	mux.HandleFunc("POST /research", s.HandleResearchCreate)
 	mux.HandleFunc("GET /research/{request_id}", s.HandleResearchGet)
+
+	// Local mini-index. Reads are mounted whenever the index exists; the two
+	// writing routes need ADMIN_KEY, so without it they are absent rather than
+	// present and unauthorisable - the same choice /keys makes.
+	if s.indexer != nil {
+		mux.HandleFunc("GET /index/stats", s.HandleIndexStats)
+		if s.adminSurfaceEnabled() {
+			mux.HandleFunc("POST /index", s.HandleIndex)
+			mux.HandleFunc("DELETE /index", s.HandleIndexDelete)
+		}
+	}
 
 	// Administrative key management. The routes are mounted only when the
 	// operator configured ADMIN_KEY, so an unconfigured deployment answers 404

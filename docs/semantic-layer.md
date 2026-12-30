@@ -3,7 +3,7 @@
 `POST /exa/search` used to be the keyword engine with Exa's field names on top: a
 client asking for `type: "neural"` got lexical ranking, which made the word
 "neural" marketing. This layer gives the facade a real embedding signal and adds
-`POST /exa/findSimilar` over an index of the pages this process has actually
+`POST /exa/findSimilar` over an index of the pages this deployment has actually
 fetched.
 
 **Scope.** Embeddings are used on the Exa surface only. `POST /search` keeps its
@@ -64,8 +64,72 @@ drops fragments, tracking parameters and `www.`, so one article is one entry.
   stops the same page being embedded twice.
 - `SEMANTIC_MAX_DOCS` (5000) bounds the index; past it the entry closest to
   expiry is evicted first.
+- A second, smaller guard remembers recent **text** hashes (512 vectors, same
+  TTL): the same article syndicated under two URLs, or the same query asked
+  twice, costs one embeddings call instead of two. It lives in the process and
+  is not persisted; after a restart the first query is re-embedded, which costs
+  one call and changes no stored vector.
 - Indexing never fails a request: an embedder timeout or a full index is logged
   at debug level and dropped.
+
+## The vector store
+
+`VECTOR_STORE` chooses where the index lives, behind `internal/vector.Store`:
+
+| `VECTOR_STORE` | backend | survives a restart | needs |
+|---|---|---|---|
+| `memory` (default) | `vector.MemoryStore` | no | nothing |
+| `file` | `vector.FileStore` | yes | `VECTOR_PATH` pointing at a writable file |
+
+Both use the same code for TTL expiry, the `SEMANTIC_MAX_DOCS` bound, eviction
+order and the cosine scan, so the backend changes durability and nothing about
+the answers. Neither needs a service or a migration.
+
+### `VECTOR_STORE=file`
+
+- The whole index (vectors, metadata, expiry time and eviction order) is written
+  as a gob snapshot to `VECTOR_PATH` through a temporary file and a rename. A
+  reader therefore sees the previous snapshot or the new one, never a partial
+  file, and a crash mid-write leaves an orphan `.tmp-*` file rather than a
+  broken index.
+- The snapshot is written synchronously on every `Put`, and eviction happens
+  inside that same `Put`, so one write covers both. This is deliberate: the
+  point of the backend is that a page indexed a second ago is still indexed
+  after a crash, and a flush that happens "later" is missing exactly when it
+  matters. The cost is a full rewrite bounded by `SEMANTIC_MAX_DOCS` (a full
+  5000-document index of 1536-dimension vectors is roughly 30 MB), on top of the
+  embeddings call the page already cost. A larger `SEMANTIC_MAX_DOCS` makes each
+  write proportionally more expensive; if that is too much, `memory` is the
+  alternative.
+- On startup the snapshot is loaded, entries past their TTL are dropped (downtime
+  is not a TTL extension) and the index is trimmed to `SEMANTIC_MAX_DOCS` if the
+  bound was lowered. A missing file is a fresh index; the parent directory is
+  created if needed.
+- A corrupt, truncated or future-version file is a warning and a fresh index. The
+  semantic index is a cache of pages this deployment fetched, not a system of
+  record, and refusing to boot over a damaged cache would take the API down with
+  it.
+- If a write fails (read-only volume, deleted mount), `Put` reports the error and
+  the vector stays live in memory: `findSimilar` keeps working for the life of
+  the process, and the log says the page was not persisted.
+
+### Multi-replica caveat
+
+Even with `VECTOR_STORE=file`, the index is **per replica**. Each process writes
+its own file, so:
+
+- with `--scale api=3`, a `curl` to a replica that never fetched a URL gets the
+  `404`, even when a sibling has it indexed;
+- `SEMANTIC_MAX_DOCS` applies per replica;
+- two processes must not share one `VECTOR_PATH`. Each rewrite replaces the whole
+  file, so concurrent writers would interleave snapshots and lose entries. Give
+  each replica its own file (one volume per pod), not one shared volume.
+
+A shared index is what `internal/vector.Store` is for: `Put`, `Get`, `Search` and
+`Len` are the whole surface, and a pgvector, Redis or Qdrant implementation
+plugs in there without touching the handlers, the blend or the response fields.
+That backend is deliberately **not** part of this change; there is no Postgres or
+pgvector dependency in the module today.
 
 ## Embedders
 
@@ -82,23 +146,25 @@ deployment's `resolvedSearchType: "neural"` as evidence of meaning-based ranking
 set `EMBEDDINGS_URL` (and usually `EMBEDDINGS_API_KEY`) for that, and the startup
 log says which embedder is active.
 
-The HTTP embedder batches 32 inputs per call, sends the model name, uses a bearer
-token when a key is configured, and gives up after 10 s.
+The HTTP embedder:
 
-## Limitation: the index is per replica
-
-The index lives in this process's memory (`internal/vector.MemoryStore`). It is
-not shared and not persisted:
-
-- a restart empties it;
-- with `--scale api=3`, `curl` to a replica that never fetched a URL gets the
-  `404`, even when a sibling has it indexed;
-- `SEMANTIC_MAX_DOCS` applies per replica.
-
-This is a deliberate P0 trade-off, not an oversight: the interface
-(`internal/vector.Store`) is the seam, and P1 can put pgvector, Redis or Qdrant
-behind it without touching the handlers. Until then, `/exa/findSimilar` is exact
-about what it knows and says nothing about what it does not.
+- sends at most **32 inputs per request** (`/v1/embeddings`, `model` from
+  `EMBEDDINGS_MODEL`, bearer token when `EMBEDDINGS_API_KEY` is set), so a page
+  fetch is one request and `/exa/search` is one batched request for the query and
+  all candidates;
+- gives up after **10 s** per request (`http.Client.Timeout`), while indexing a
+  fetched page is capped at **3 s** so a slow endpoint cannot slow an
+  `/extract`; a request's own deadline still applies on top for
+  `/exa/search` and `/exa/findSimilar`;
+- **latches the vector width** from the first successful response and rejects
+  anything that disagrees, with an error naming both widths and
+  `EMBEDDINGS_MODEL`. Cosine compares the overlapping prefix of two vectors, so
+  a 1536-dimension query against 256-dimension pages would score as similar to
+  everything: silently wrong instead of visibly broken. The same check rejects
+  mixed widths inside one response. Pointing `EMBEDDINGS_MODEL` at a model with a
+  different width therefore needs a fresh index: move `VECTOR_PATH` aside (or
+  restart with `VECTOR_STORE=memory`). `/exa/search` degrades to lexical ranking
+  on that error; `/exa/findSimilar` answers `502 semantic lookup failed`.
 
 ## Configuration
 
@@ -111,5 +177,8 @@ about what it knows and says nothing about what it does not.
 | `SEMANTIC_WEIGHT` | `0.35` | share of the blended score from cosine, 0..1 |
 | `SEMANTIC_INDEX_TTL` | `24h` | entry lifetime and re-embed guard, `(0,720h]` |
 | `SEMANTIC_MAX_DOCS` | `5000` | entries per replica, 1..1000000 |
+| `VECTOR_STORE` | `memory` | `memory` or `file` |
+| `VECTOR_PATH` | empty | gob snapshot path; required when `VECTOR_STORE=file`, must not be a directory |
 
-Invalid values abort startup, like every other setting.
+Invalid values abort startup, like every other setting. The startup log line for
+a file-backed index reports the path and how many entries were restored.

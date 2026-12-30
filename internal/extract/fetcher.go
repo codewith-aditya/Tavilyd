@@ -267,7 +267,10 @@ func (f *HTTPFetcher) do(ctx context.Context, target *security.Target, forceProx
 	}
 
 	ct := resp.Header.Get("Content-Type")
-	if !isSupportedContentType(ct) {
+	// A PDF is not HTML, but /extract can read it: the type gate lets it through
+	// and the extractor picks the parser.
+	pdfBody := isPDFResponse(target.URL.String(), ct, body)
+	if !isSupportedContentType(ct) && !pdfBody {
 		res.err = fmt.Errorf("%w: %q", ErrUnsupportedType, ct)
 		return res
 	}
@@ -279,7 +282,9 @@ func (f *HTTPFetcher) do(ctx context.Context, target *security.Target, forceProx
 	case http.StatusForbidden, http.StatusTooManyRequests, http.StatusServiceUnavailable:
 		res.blocked = true
 	default:
-		res.blocked = IsChallenge(resp.StatusCode, body)
+		// A PDF is never a challenge interstitial, and lowercasing a binary body
+		// to look for one would copy the whole file for nothing.
+		res.blocked = !pdfBody && IsChallenge(resp.StatusCode, body)
 	}
 	return res
 }

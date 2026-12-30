@@ -151,6 +151,9 @@ type SearchRequest struct {
 	// with search_depth "snapshot".
 	SnapshotID string `json:"snapshot_id"`
 	APIKey     string `json:"api_key"`
+	// IndexOnly answers from the local mini-index (POST /index) instead of
+	// discovery. It never falls back: an empty corpus is an empty 200.
+	IndexOnly bool `json:"index_only"`
 }
 
 // ValidatedSearch is the normalized, validated request used by the pipeline.
@@ -183,6 +186,7 @@ type ValidatedSearch struct {
 	SafeSearch               bool
 	Stream                   bool
 	SnapshotID               string
+	IndexOnly                bool
 }
 
 // Validate enforces Tavily's documented limits.
@@ -214,6 +218,12 @@ func (r *SearchRequest) Validate() (*ValidatedSearch, error) {
 	}
 	if r.Stream && r.SnapshotID != "" {
 		return nil, fmt.Errorf("stream is not supported with snapshot_id; replay is already complete")
+	}
+	if r.IndexOnly && r.Stream {
+		return nil, fmt.Errorf("stream is not supported with index_only; the answer is local and immediate")
+	}
+	if r.IndexOnly && r.SnapshotID != "" {
+		return nil, fmt.Errorf("index_only is not supported with snapshot_id; pick one source")
 	}
 	maxResults := 10
 	if r.MaxResults != nil {
@@ -306,6 +316,7 @@ func (r *SearchRequest) Validate() (*ValidatedSearch, error) {
 		Country: country, Language: language, FilterByLanguage: r.FilterByLanguage,
 		AutoParameters: r.AutoParameters, ExactMatch: r.ExactMatch, IncludeUsage: r.IncludeUsage,
 		SafeSearch: r.SafeSearch, Stream: r.Stream, SnapshotID: r.SnapshotID,
+		IndexOnly: r.IndexOnly,
 	}, nil
 }
 

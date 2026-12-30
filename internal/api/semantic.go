@@ -2,11 +2,13 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/astralabs/tavilyd/internal/config"
@@ -26,11 +28,18 @@ const semanticTextChars = 8000
 // request milliseconds - not the endpoint's own timeout.
 const semanticIndexTimeout = 3 * time.Second
 
+// semanticEmbedCacheCap bounds the text-hash cache. One entry is one truncated
+// page vector (~6 KB at 1536 dimensions), so 512 entries cost a few MB and still
+// absorb the repeats that matter: the same article under two URLs, a query
+// issued twice, a page re-indexed after its URL guard expired.
+const semanticEmbedCacheCap = 512
+
 // errSemanticDisabled is returned by helpers when SEMANTIC_ENABLED is off.
 var errSemanticDisabled = errors.New("semantic layer disabled")
 
-// semanticIndex is the per-replica semantic layer: an embedder, a vector store
-// and a short-lived memory of which URLs are already embedded.
+// semanticIndex is the per-replica semantic layer: an embedder, a vector store,
+// a short-lived memory of which URLs are already embedded and a small cache of
+// vectors by text hash so the same text is never embedded twice.
 //
 // It serves the Exa facade only. /search keeps its cross-encoder ranking
 // untouched, so nothing here can move a Tavily result.
@@ -41,6 +50,14 @@ type semanticIndex struct {
 	ttl    time.Duration
 	log    *slog.Logger
 	now    func() time.Time
+
+	// dim is the vector width the first successful response defined. It is
+	// latched, not re-read from the embedder, so a model swap mid-flight cannot
+	// mix widths in one index: cosine compares the overlapping prefix, which
+	// would quietly make every short vector look like a neighbour.
+	dim atomic.Int64
+	// cache remembers vectors by text hash so the same text is embedded once.
+	cache *embedCache
 
 	// recent keys (store ids) that were embedded within ttl, so a page fetched
 	// twice in one request batch - or by backfill - is embedded once.
@@ -68,11 +85,23 @@ func newSemanticIndex(cfg *config.Config, emb embed.Embedder, st vector.Store, l
 	if recentCap < 64 {
 		recentCap = 64
 	}
-	return &semanticIndex{
+	s := &semanticIndex{
 		emb: emb, store: st, weight: weight, ttl: ttl, log: log, now: time.Now,
 		recent: make(map[string]time.Time), recentCap: recentCap,
 	}
+	// A local embedder knows its width before the first call; latching it here
+	// means even the first remote vector that disagrees is refused instead of
+	// stored next to incompatible neighbours.
+	if d := emb.Dim(); d > 0 {
+		s.dim.Store(int64(d))
+	}
+	s.cache = newEmbedCache(semanticEmbedCacheCap, ttl, s.clock)
+	return s
 }
+
+// clock is the one time source of the index. The embed cache reads through it so
+// an injected clock (tests, TTL refresh) moves both the URL guard and the cache.
+func (s *semanticIndex) clock() time.Time { return s.now() }
 
 // semanticDocID builds the index key for a page. Canonicalizing first means the
 // same article reached through tracking parameters, a fragment or a "www."
@@ -83,6 +112,103 @@ func semanticDocID(rawURL string) (string, bool) {
 		return "", false
 	}
 	return "url:" + canonical, true
+}
+
+// checkDim latches the vector width from the first response and rejects anything
+// that disagrees. Cosine compares the overlapping prefix of two vectors, so a
+// 1536-dimension query scored against 256-dimension pages would look similar to
+// everything in the index: a silent wrong answer rather than a visible failure,
+// which is why the width is enforced here and not left to the embedder.
+func (s *semanticIndex) checkDim(vecs [][]float32) error {
+	width := 0
+	for _, v := range vecs {
+		switch {
+		case len(v) == 0:
+			continue
+		case width == 0:
+			width = len(v)
+		case len(v) != width:
+			return fmt.Errorf("semantic: embedder returned mixed vector widths %d and %d in one response; check EMBEDDINGS_MODEL", width, len(v))
+		}
+	}
+	if width == 0 {
+		return nil
+	}
+	for {
+		switch known := int(s.dim.Load()); {
+		case known == 0:
+			if s.dim.CompareAndSwap(0, int64(width)) {
+				return nil
+			}
+		case known == width:
+			return nil
+		default:
+			return fmt.Errorf("semantic: embedder returned %d-dimension vectors but the first response defined %d; a different EMBEDDINGS_MODEL needs a fresh index (move VECTOR_PATH aside or restart with VECTOR_STORE=memory)", width, known)
+		}
+	}
+}
+
+// embed resolves texts to vectors, asking the embedder only for the texts the
+// cache does not already know. Everything it returns is non-empty and shares the
+// latched width, so callers can index or compare without re-checking.
+//
+// Batching stays the embedder's job (the HTTP client sends 32 inputs per
+// request), but de-duplicating in the same batch matters: a query and the
+// candidate that quotes it word for word used to be two billable inputs.
+func (s *semanticIndex) embed(ctx context.Context, texts []string) ([][]float32, error) {
+	out := make([][]float32, len(texts))
+	keys := make([][sha256.Size]byte, len(texts))
+	missing := make([]string, 0, len(texts))
+	missingKeys := make([][sha256.Size]byte, 0, len(texts))
+	pending := make(map[[sha256.Size]byte]struct{}, len(texts))
+
+	for i, text := range texts {
+		key := sha256.Sum256([]byte(text))
+		keys[i] = key
+		if vec, ok := s.cache.get(key); ok {
+			out[i] = vec
+			continue
+		}
+		if _, dup := pending[key]; dup {
+			continue
+		}
+		pending[key] = struct{}{}
+		missing = append(missing, text)
+		missingKeys = append(missingKeys, key)
+	}
+	if len(missing) == 0 {
+		return out, nil
+	}
+
+	vecs, err := s.emb.Embed(ctx, missing)
+	if err != nil {
+		return nil, err
+	}
+	if len(vecs) != len(missing) {
+		return nil, fmt.Errorf("semantic: embedder returned %d vectors for %d inputs", len(vecs), len(missing))
+	}
+	if err := s.checkDim(vecs); err != nil {
+		return nil, err
+	}
+	fresh := make(map[[sha256.Size]byte][]float32, len(missing))
+	for i, vec := range vecs {
+		if len(vec) == 0 {
+			return nil, fmt.Errorf("semantic: embedder returned an empty vector for input %d", i)
+		}
+		s.cache.put(missingKeys[i], vec)
+		fresh[missingKeys[i]] = vec
+	}
+	for i, key := range keys {
+		if out[i] != nil {
+			continue
+		}
+		vec, ok := fresh[key]
+		if !ok {
+			return nil, fmt.Errorf("semantic: no vector resolved for input %d", i)
+		}
+		out[i] = vec
+	}
+	return out, nil
 }
 
 // Index embeds one fetched page and stores it for /exa/findSimilar. It never
@@ -109,13 +235,9 @@ func (s *semanticIndex) Index(ctx context.Context, rawURL, title, text string) {
 	payload := truncateRunes(strings.TrimSpace(title+"\n"+body), semanticTextChars)
 	embedCtx, cancel := context.WithTimeout(ctx, semanticIndexTimeout)
 	defer cancel()
-	vecs, err := s.emb.Embed(embedCtx, []string{payload})
+	vecs, err := s.embed(embedCtx, []string{payload})
 	if err != nil {
 		s.log.Debug("semantic index: embed failed", "url", rawURL, "error", err)
-		return
-	}
-	if len(vecs) != 1 || len(vecs[0]) == 0 {
-		s.log.Debug("semantic index: embedder returned no usable vector", "url", rawURL)
 		return
 	}
 	if err := s.store.Put(embedCtx, id, vecs[0], map[string]string{"url": rawURL, "title": title}); err != nil {
@@ -140,12 +262,9 @@ func (s *semanticIndex) Similarity(ctx context.Context, query string, texts []st
 	for _, t := range texts {
 		inputs = append(inputs, truncateRunes(strings.TrimSpace(t), semanticTextChars))
 	}
-	vecs, err := s.emb.Embed(ctx, inputs)
+	vecs, err := s.embed(ctx, inputs)
 	if err != nil {
 		return nil, err
-	}
-	if len(vecs) != len(inputs) {
-		return nil, fmt.Errorf("semantic: embedder returned %d vectors for %d inputs", len(vecs), len(inputs))
 	}
 	out := make([]float64, len(texts))
 	for i := range texts {
@@ -193,12 +312,9 @@ func (s *semanticIndex) SimilarToQuery(ctx context.Context, query string, k int)
 	if s == nil {
 		return nil, errSemanticDisabled
 	}
-	vecs, err := s.emb.Embed(ctx, []string{truncateRunes(strings.TrimSpace(query), semanticTextChars)})
+	vecs, err := s.embed(ctx, []string{truncateRunes(strings.TrimSpace(query), semanticTextChars)})
 	if err != nil {
 		return nil, err
-	}
-	if len(vecs) != 1 || len(vecs[0]) == 0 {
-		return nil, fmt.Errorf("semantic: embedder returned %d vectors for the query", len(vecs))
 	}
 	return s.store.Search(ctx, vecs[0], k)
 }
@@ -215,6 +331,106 @@ func blendScore(lexical, semantic, weight float64) float64 {
 	default:
 		return (1-weight)*lexical + weight*semantic
 	}
+}
+
+// embedCache remembers vectors by text hash. The URL guard (recent) only covers
+// one canonical URL; identical text also arrives under syndicated URLs, as the
+// same query in consecutive requests, and as a page re-indexed after its guard
+// expired. Hashing the text catches all three, and on an HTTP embedder every hit
+// is one request and one round trip that nobody pays for.
+//
+// It is bounded and TTL-scoped like the index itself so a long-lived process
+// cannot grow it without limit.
+type embedCache struct {
+	mu       sync.Mutex
+	entries  map[[sha256.Size]byte]cachedVector
+	capacity int
+	ttl      time.Duration
+	now      func() time.Time
+}
+
+type cachedVector struct {
+	vec []float32
+	at  time.Time
+}
+
+func newEmbedCache(capacity int, ttl time.Duration, now func() time.Time) *embedCache {
+	if capacity < 1 {
+		capacity = semanticEmbedCacheCap
+	}
+	if ttl <= 0 {
+		ttl = 24 * time.Hour
+	}
+	if now == nil {
+		now = time.Now
+	}
+	return &embedCache{
+		entries:  make(map[[sha256.Size]byte]cachedVector, min(capacity, 256)),
+		capacity: capacity,
+		ttl:      ttl,
+		now:      now,
+	}
+}
+
+// get returns a copy of the cached vector. Two callers must never share one
+// backing array: a caller that scales or zeroes elements in place would poison
+// every later hit.
+func (c *embedCache) get(key [sha256.Size]byte) ([]float32, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e, ok := c.entries[key]
+	if !ok {
+		return nil, false
+	}
+	if c.now().Sub(e.at) >= c.ttl {
+		delete(c.entries, key)
+		return nil, false
+	}
+	return append([]float32(nil), e.vec...), true
+}
+
+// put stores a copy of vec, dropping expired entries first and then the oldest
+// writes, until the cache fits its bound again.
+func (c *embedCache) put(key [sha256.Size]byte, vec []float32) {
+	if len(vec) == 0 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := c.now()
+	c.entries[key] = cachedVector{vec: append([]float32(nil), vec...), at: now}
+	if len(c.entries) <= c.capacity {
+		return
+	}
+	for k, e := range c.entries {
+		if now.Sub(e.at) >= c.ttl {
+			delete(c.entries, k)
+		}
+	}
+	for len(c.entries) > c.capacity {
+		var (
+			oldest   [sha256.Size]byte
+			oldestAt time.Time
+			found    bool
+		)
+		for k, e := range c.entries {
+			if !found || e.at.Before(oldestAt) {
+				oldest, oldestAt, found = k, e.at, true
+			}
+		}
+		if !found {
+			return
+		}
+		delete(c.entries, oldest)
+	}
+}
+
+// size is the number of live entries; the bound and the TTL are tested through
+// it rather than through synchronised internals.
+func (c *embedCache) size() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.entries)
 }
 
 // fresh reports whether id was embedded within ttl.

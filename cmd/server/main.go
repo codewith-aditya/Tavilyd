@@ -32,11 +32,13 @@ import (
 	"github.com/astralabs/tavilyd/internal/config"
 	"github.com/astralabs/tavilyd/internal/embed"
 	"github.com/astralabs/tavilyd/internal/extract"
+	"github.com/astralabs/tavilyd/internal/index"
 	"github.com/astralabs/tavilyd/internal/llm"
 	"github.com/astralabs/tavilyd/internal/observability"
 	"github.com/astralabs/tavilyd/internal/proxy"
 	"github.com/astralabs/tavilyd/internal/rerank"
 	"github.com/astralabs/tavilyd/internal/research"
+	"github.com/astralabs/tavilyd/internal/screenshot"
 	"github.com/astralabs/tavilyd/internal/search"
 	"github.com/astralabs/tavilyd/internal/security"
 	"github.com/astralabs/tavilyd/internal/usage"
@@ -192,6 +194,11 @@ func run() error {
 	extractor := extract.NewExtractor(cfg, guard, cacheStore, rootCtx, log, metrics)
 	extractor.SetProxyPolicy(proxyEngine, cfg.ProxyMaxRetries, cfg.ProxyFetchExtra)
 	defer extractor.Close()
+	// Screenshots reuse that browser and that guard, but keep their own timeout
+	// and byte cap: a full-page render is slower than a DOM dump, and a picture is
+	// bigger than a page of text.
+	capturer, closeCapturer := buildScreenshotCapturer(rootCtx, cfg, guard, log)
+	defer closeCapturer()
 	tei := rerank.NewTEIClient(cfg, internalClient(cfg.TEITimeout, cfg.TEIParallelism*2))
 	scorer := rerank.NewScorer(tei, log, metrics)
 	chunker := rerank.NewChunker(rerank.ChunkerConfig{
@@ -199,17 +206,45 @@ func run() error {
 		CharsPerToken: cfg.CharsPerToken, Margin: cfg.TokenSafetyMargin,
 	})
 
+	// The local mini-index is off unless INDEX_ENABLED is on: it is an opt-in
+	// corpus with a file on disk, not something a search deployment should grow
+	// by accident. A corrupt file is logged by index.New and starts empty.
+	var localIndex *index.Index
+	if cfg.IndexEnabled {
+		idx, ierr := index.New(index.Options{Path: cfg.IndexPath, MaxDocs: cfg.IndexMaxPages, Logger: log})
+		if ierr != nil {
+			return fmt.Errorf("index: %w", ierr)
+		}
+		// Every seed already saves, so this only covers a document added after the
+		// last save; a failure is worth a warning, not a failed shutdown.
+		defer func() {
+			if cerr := idx.Close(); cerr != nil {
+				log.Warn("index not saved on shutdown", "error", cerr)
+			}
+		}()
+		localIndex = idx
+		stats := idx.Stats()
+		log.Info("local index enabled", "path", stats.Path, "docs", stats.Docs,
+			"terms", stats.Terms, "domains", stats.Domains, "max_pages", cfg.IndexMaxPages)
+	}
+
 	// The Exa facade's semantic layer is built once per process: one embedder,
-	// one index. The index is per replica by design for P0 - see
-	// docs/semantic-layer.md - so a sibling that has not fetched a URL answers
-	// "not indexed yet" rather than pretending.
+	// one index. The store is memory by default and a gob file when
+	// VECTOR_STORE=file, so a restart keeps the pages it indexed; either way the
+	// index is per replica - see docs/semantic-layer.md - so a sibling that has
+	// not fetched a URL answers "not indexed yet" rather than pretending.
 	var (
 		embedder embed.Embedder
 		vectors  vector.Store
 	)
 	if cfg.SemanticEnabled {
 		embedder = semanticEmbedder(cfg, log)
-		vectors = vector.NewMemoryStore(vector.Config{MaxDocs: cfg.SemanticMaxDocs, TTL: cfg.SemanticIndexTTL})
+		vectors, err = buildVectorStore(cfg, log)
+		if err != nil {
+			return fmt.Errorf("semantic vector store: %w", err)
+		}
+		log.Info("semantic vector store ready",
+			"store", cfg.VectorStore, "path", cfg.VectorPath, "docs", vectors.Len())
 	}
 
 	var (
@@ -295,6 +330,8 @@ func run() error {
 			Timeout: cfg.ExtractLLMTimeout, Logger: log,
 		}),
 		Extractor: extractor, Scorer: scorer, Chunker: chunker,
+		// Nil unless INDEX_ENABLED is on; index_only then answers an empty 200.
+		Indexer:  localIndex,
 		Embedder: embedder, Vectors: vectors,
 		Auth:        security.NewAuthenticator(cfg.APIKeys),
 		AdminAuth:   adminAuth,
@@ -302,6 +339,8 @@ func run() error {
 		Concurrency: crawlConcurrency,
 		Limiter:     rateLimiter,
 		Proxy:       proxyEngine,
+		Screenshot:  capturer,
+		Guard:       guard,
 		LLM:         answerLLM,
 		Usage:       usageStore,
 	}
@@ -554,6 +593,22 @@ func buildProxyEngine(cfg *config.Config, log *slog.Logger, m *observability.Met
 	return eng, pool, nil
 }
 
+// buildVectorStore picks the semantic index backend. Memory is the default and
+// serves a single replica fine; file keeps the index across a restart, which is
+// what a deployment that spends hours indexing pages actually needs. Both
+// satisfy vector.Store, so nothing above this choice knows which one it got.
+func buildVectorStore(cfg *config.Config, log *slog.Logger) (vector.Store, error) {
+	if cfg.VectorStore != "file" {
+		return vector.NewMemoryStore(vector.Config{MaxDocs: cfg.SemanticMaxDocs, TTL: cfg.SemanticIndexTTL}), nil
+	}
+	return vector.NewFileStore(vector.Options{
+		Path:    cfg.VectorPath,
+		MaxDocs: cfg.SemanticMaxDocs,
+		TTL:     cfg.SemanticIndexTTL,
+		Log:     log,
+	})
+}
+
 // semanticEmbedder picks the embeddings backend for the Exa facade's semantic
 // layer: an OpenAI-compatible endpoint when one is configured, otherwise the
 // offline hash embedder. The fallback is announced loudly, because it ranks by
@@ -624,6 +679,42 @@ func buildBrowsePool(cfg *config.Config, guard *security.Guard, log *slog.Logger
 		return nil
 	}
 	return pool
+}
+
+// buildScreenshotCapturer attaches POST /screenshot to the browser the extraction
+// tier already uses, or returns nil when the feature is off or BROWSER_URL names no
+// DevTools endpoint. A nil capturer is not a failure: the endpoint answers 503,
+// which is the honest answer for a deployment that runs without a browser.
+//
+// Nothing is dialled here: chromedp connects on the first capture, so a browser that
+// is down fails a request rather than startup.
+func buildScreenshotCapturer(parent context.Context, cfg *config.Config, guard *security.Guard, log *slog.Logger) (screenshot.Capturer, func()) {
+	if cfg == nil || !cfg.ScreenshotEnabled {
+		return nil, func() {}
+	}
+	if !usableCDPEndpoint(cfg.BrowserURL) {
+		// Naming this at startup turns "why does /screenshot answer 503" into a grep
+		// hit instead of a guess about the browser container.
+		log.Info("screenshots not available: BROWSER_URL is not a devtools endpoint", "browser_url", cfg.BrowserURL)
+		return nil, func() {}
+	}
+	c, err := screenshot.NewChromedp(parent, screenshot.ChromedpConfig{
+		URL:      cfg.BrowserURL,
+		Timeout:  cfg.ScreenshotTimeout,
+		MaxBytes: cfg.ScreenshotMaxBytes,
+		Guard:    guard,
+		Log:      log,
+	})
+	if err != nil {
+		// SCREENSHOT_* typos are refused by config.Load; what is left is a degraded
+		// feature, not a reason to stop the API.
+		log.Warn("screenshot disabled: capturer could not be built", "error", err)
+		return nil, func() {}
+	}
+	log.Info("screenshots enabled",
+		"timeout", cfg.ScreenshotTimeout.String(), "max_bytes", cfg.ScreenshotMaxBytes,
+		"ttl", cfg.ScreenshotTTL.String(), "widths", fmt.Sprintf("%d-%d", screenshot.MinWidth, screenshot.MaxWidth))
+	return c, c.Close
 }
 
 // usableCDPEndpoint reports whether BROWSER_URL looks like a DevTools endpoint.

@@ -110,8 +110,12 @@ func newServerMux() *http.ServeMux {
 		_, _ = w.Write([]byte("<html><body>" + strings.Repeat("x", 200<<10) + "</body></html>"))
 	})
 	mux.HandleFunc("/binary", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write([]byte("\x89PNG\r\n\x1a\n"))
+	})
+	mux.HandleFunc("/pdf", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/pdf")
-		_, _ = w.Write([]byte("%PDF-1.7"))
+		_, _ = w.Write(buildPDF([]string{"Fetched through the HTTP tier."}, "Fetcher fixture"))
 	})
 	mux.HandleFunc("/redirect", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/article", http.StatusFound)
@@ -183,6 +187,26 @@ func TestHTTPFetcherRejectsBinary(t *testing.T) {
 	target, _ := g.ValidateURL(context.Background(), srv.URL+"/binary")
 	if _, err := f.Fetch(context.Background(), target); err == nil {
 		t.Fatal("expected unsupported content type error")
+	}
+}
+
+// A PDF is the one binary type this tier does not reject: /extract parses it
+// instead of running readability, so the body has to reach the extractor.
+func TestHTTPFetcherAcceptsPDF(t *testing.T) {
+	srv := httptest.NewServer(newServerMux())
+	defer srv.Close()
+	f := testFetcher(t, true, 1<<20)
+	g := security.NewGuard(true, time.Second)
+	target, _ := g.ValidateURL(context.Background(), srv.URL+"/pdf")
+	page, err := f.Fetch(context.Background(), target)
+	if err != nil {
+		t.Fatalf("fetch: %v", err)
+	}
+	if !strings.HasPrefix(string(page.Body), "%PDF-") {
+		t.Fatalf("body is not a pdf: %q", page.Body)
+	}
+	if !strings.Contains(page.ContentType, "application/pdf") {
+		t.Fatalf("content type = %q", page.ContentType)
 	}
 }
 

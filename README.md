@@ -61,6 +61,10 @@ never padded with junk.</td></tr>
 <tr><td><strong>Extraction that survives</strong></td><td>Two-tier fetch (HTTP → headless Chromium), readability
 cleanup, markdown/text output, <code>format=json</code> with a caller-supplied JSON Schema, 24 h page cache, SSRF guard
 with a pinned-IP dialer and per-redirect re-validation.</td></tr>
+<tr><td><strong>PDF extraction</strong></td><td><code>/extract</code> and <code>/crawl</code> read PDFs instead of
+running readability on the binary: per-page text with <code>## Page N</code> separators, the title from
+<code>/Info</code> or the first line, <code>PDF_MAX_PAGES</code>/<code>PDF_MAX_BYTES</code> caps, and a scanned PDF
+reported as "no extractable text" rather than an empty success.</td></tr>
 <tr><td><strong>Egress you control</strong></td><td>Optional proxy engine: a rotating gateway or a proxy list file, three routing policies
 (<code>direct_first</code>, <code>proxy_first</code>, <code>always</code>), per-host rules, per-host failure memory, and a
 CONNECT relay (<code>cmd/proxyrelay</code>) for the Chromium tier. An unhealthy pool degrades to direct instead of failing a request.</td></tr>
@@ -125,12 +129,14 @@ client.search("kubernetes readiness probe", max_results=5)
 
 | Route | What it does |
 |---|---|
-| `POST /search` | Tavily schema: depth, chunks, answer, raw content, images, dates, domains, exact match; `stream: true` streams progress, `search_depth: snapshot` replays a captured date |
+| `POST /search` | Tavily schema: depth, chunks, answer, raw content, images, dates, domains, exact match; `stream: true` streams progress, `search_depth: snapshot` replays a captured date, `index_only: true` answers from the local corpus |
 | `POST /extract` | URLs → markdown/text, per-URL status, optional query reranking; `format=json` returns a schema-shaped object per URL; `extract_depth: snapshot` reads only cached pages |
+| `POST /screenshot` | One URL → PNG, viewport or full page, 320–1920 wide, cached per `url`+`full_page`+`width`; needs `BROWSER_URL` ([docs/screenshot.md](docs/screenshot.md)) |
 | `POST /map` | URL discovery: robots, sitemaps, BFS, optional LLM instructions |
 | `POST /crawl` | Bounded BFS with extraction |
 | `POST /research` + `GET /research/{id}` | Agent loop, SSE stream or polling; `browse: true` adds up to three bounded browser sessions (see the `BROWSE_*` caps) |
-| `POST /exa/search`, `/exa/contents`, `/exa/findSimilar` | Exa-compatible facade: `type: neural/auto/deep` blends a real embedding score, `findSimilar` searches the local semantic index |
+| `POST /index`, `GET /index/stats`, `DELETE /index` | Opt-in local mini-index (`INDEX_ENABLED`, `ADMIN_KEY` to write): seed pages, read the corpus counters, forget one; see [docs/index.md](docs/index.md) |
+| `POST /exa/search`, `/exa/contents`, `/exa/findSimilar` | Exa-compatible facade: `type: neural/auto/deep` blends a real embedding score, `findSimilar` searches the local semantic index (memory or a persisted file) |
 | `GET /usage` | Per-key counters, `?period=`, `?format=csv&from=&to=` |
 | `POST /keys`, `GET /keys`, `DELETE /keys/{id}` | Managed keys (`ADMIN_KEY`, opt-in) |
 | `POST /feedback` | Retrieval feedback, stored for later ranking work |
@@ -233,7 +239,9 @@ never rejected.
 | [Scaling](docs/SCALING.md) | more than one replica: what is shared, what is not, load balancer, failover |
 | [MCP server](docs/mcp.md) · [MCP architecture](docs/mcp-architecture.md) | stdio + HTTP tools, client setup, JSON-RPC lifecycle |
 | [Search architecture](docs/search-architecture.md) | discovery, extraction, reranking, floors, budgets |
-| [Semantic layer](docs/semantic-layer.md) | Exa embeddings, hybrid ranking, `findSimilar`, and why the index is per replica |
+| [Semantic layer](docs/semantic-layer.md) | Exa embeddings, hybrid ranking, `findSimilar`, and where the index lives (memory or a file that survives restarts) |
+| [Local index](docs/index.md) | opt-in BM25 corpus behind `index_only`, seeding, caps, persistence |
+| [Screenshots](docs/screenshot.md) | `POST /screenshot`: render modes, caching, error mapping, SSRF rules |
 | [GPU architecture](docs/tavilyd-gpu-architecture.md) · [CPU](docs/tavilyd-cpu-architecture.md) | reranker sidecar, CDI, FP16, VRAM; CPU-only override |
 | [Roadmap](ROADMAP.md) | from "runs in production" to "operable by a team" |
 | [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Releasing](RELEASING.md) | disclosure, dev setup, release pipeline |

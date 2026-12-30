@@ -13,6 +13,7 @@ reference; deeper detail lives in the linked files.
 | [MCP architecture](docs/mcp-architecture.md) | adapter topology, JSON-RPC lifecycle, tool map, failure modes |
 | [Search architecture](docs/search-architecture.md) | discovery, extraction, reranking, floors and budgets |
 | [Semantic layer](docs/semantic-layer.md) | embedders, the local index, hybrid scoring and `findSimilar` |
+| [Screenshot endpoint](docs/screenshot.md) | `POST /screenshot`: render modes, caching, error mapping, SSRF rules |
 | [GPU architecture](docs/tavilyd-gpu-architecture.md) | GPU reranker sidecar, CDI, FP16, VRAM, fallback |
 | [CPU architecture](docs/tavilyd-cpu-architecture.md) | CPU-only override, TEI batch limits, sizing |
 | [docs/STATE.md](docs/STATE.md) | live deployment snapshot: every env var with defaults, current production config, known traps, ordered backlog |
@@ -376,6 +377,7 @@ Key fields:
 | `include_raw_content` | bool or `markdown`/`text` |
 | `include_images` | supported; per-result `<img>` URLs plus top-level image results |
 | `chunks_per_source` | 1–3, default 3 |
+| `index_only` | answer from the local mini-index instead of discovery; empty is a normal `200`, `X-Search-Source: index` (or `disabled` when `INDEX_ENABLED=off`); never falls back — see [docs/index.md](docs/index.md) |
 
 Response shape:
 
@@ -426,6 +428,54 @@ Notes:
   library that supports POST over SSE.
 - Billing is identical to the JSON path (one credit, two for `advanced`).
 
+## Local index (`INDEX_ENABLED`)
+
+An opt-in BM25 index over pages you seed, for repeated questions that should not
+leave the box. It answers `POST /search` with `"index_only": true`; it never
+crawls, discovers or falls back to the public engines. Full detail:
+[docs/index.md](docs/index.md).
+
+```bash
+# .env
+INDEX_ENABLED=on
+INDEX_PATH=/data/index.gob   # required when on; created on the first seed
+INDEX_MAX_PAGES=50000        # 100-1000000, oldest fetch evicted first
+ADMIN_KEY=...                # required to seed: the writing routes are admin-only
+```
+
+| Route | What it does |
+|---|---|
+| `POST /index` | `{"urls":[...]}` — 1–20 absolute URLs, fetched with the `/extract` pipeline (+ SSRF guard) |
+| `GET /index/stats` | `{docs, terms, domains, bytes, path}`; no credential, counts only |
+| `DELETE /index?url=...` | forget one page; `204`, or `404` when it is not indexed |
+
+```bash
+# seed: 201 with {"indexed":2,"failed":[]}; per-URL failures land in failed[]
+curl -sS -X POST http://localhost:8080/index \
+  -H "Authorization: Bearer $ADMIN_KEY" -H 'Content-Type: application/json' \
+  -d '{"urls":["https://kubernetes.io/docs/concepts/workloads/pods/probes/"]}'
+
+# answer locally: no SearXNG call, X-Search-Source: index
+curl -sS -X POST http://localhost:8080/search \
+  -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
+  -d '{"query":"readiness probe failureThreshold","index_only":true}'
+```
+
+Notes:
+
+- `201` means the pages are searchable **and** the gob file was written (temp
+  file + rename). Shutdown saves once more; a corrupt or version-mismatched file
+  logs a warning and starts empty instead of failing startup.
+- Each page contributes 8,000 characters of cleaned text; `content` in an
+  `index_only` result is the first ~600 characters. `score` is raw BM25, not the
+  discovery path's 0–1 relevance.
+- `include_domains`, `exclude_domains`, `time_range` and `topic` do not filter the
+  local corpus. `stream` and `search_depth: snapshot` are `400` with
+  `index_only`. Auth, quota, validation and credits are unchanged.
+- One process per file: the corpus is per replica, not shared storage. The
+  default compose `api` container is read-only, so it needs a volume for
+  `INDEX_PATH`.
+
 ## Exa-compatible facade
 
 `/exa/search` and `/exa/contents` accept Exa's request shapes and return Exa's
@@ -466,7 +516,9 @@ curl -sS -X POST http://localhost:8080/exa/findSimilar \r
   `numResults` (1-25, default 10) and returns neighbours from pages this replica
   fetched through `/extract` or `/exa/contents`. An URL that was never fetched is
   `404 url not indexed yet; call /exa/contents first` - neighbours are never
-  invented.
+  invented. The index lives in memory by default; `VECTOR_STORE=file` plus
+  `VECTOR_PATH` keeps it across a restart, still per replica. See
+  [docs/semantic-layer.md](docs/semantic-layer.md).
 - Search types: `lite` → fast, `deep`/`deep-lite` → advanced, otherwise basic.
 - `/exa/search` gets an 8 s deadline (per-result images stay enabled); Tavily
   endpoints keep the 6 s budget.
@@ -490,6 +542,44 @@ curl -sS -X POST http://localhost:8080/extract \
 `format` is `markdown|text|json`, and `query`/`chunks_per_source` rerank chunks.
 Response: `results[]` with `url`, `raw_content`, `images`, `failed_results[]`,
 `response_time`, `request_id`.
+
+### PDFs
+
+A URL that answers with a PDF is parsed instead of being run through readability,
+at either depth and in every `format`. Detection is the response `Content-Type`
+(`application/pdf`), or the `%PDF-` signature when the server labels the file
+`application/octet-stream` or sends no type at all. A `.pdf` URL that returns HTML -
+an error page, a login wall - stays on the HTML path, and other binaries are still
+refused as unsupported.
+
+```bash
+curl -sS -X POST http://localhost:8080/extract \
+  -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer $KEY" \
+  -d '{"urls":["https://example.com/annual-report.pdf"]}' | python3 -m json.tool
+```
+
+- `raw_content` is the document text with a `## Page N` heading per page, so a
+  chunker and a reader can both tell where a paragraph came from. `format: "text"`
+  returns the same text without the headings, and a one-page document gets no
+  heading at all.
+- The title (used by `/crawl` and `/search` results) is the PDF's `/Info /Title`
+  when the producer set one, otherwise the first non-empty line of the text.
+- `PDF_MAX_PAGES` (default `200`, `0` reads every page up to the parser's own
+  5000-page ceiling) stops the read: the pages that were read are still returned,
+  so a 900-page report answers with the first 200 rather than an error.
+- `PDF_MAX_BYTES` (default `20M`, range `1M`-`100M`) caps one document. The fetch
+  tier's `FETCH_MAX_BYTES` (default `5M`) applies first, so raise both if you expect
+  large reports.
+- `PDF_ENABLED=off` refuses PDFs with an unsupported-type error and leaves the rest
+  of extraction untouched. The limits are still validated at startup either way.
+- Extracted text is cached in the page cache like any other page. A parse failure
+  is not: it goes to the negative cache and costs one request per
+  `NEGATIVE_CACHE_TTL`, never a `200` with empty content.
+- A document with no text layer - a scan - is reported as
+  `pdf has no extractable text` in `failed_results[]`. Only the text layer is
+  extracted: images, table structure and form fields are not reconstructed, and a
+  password-protected file fails with a clear error instead of a partial answer.
 
 ### Structured extraction (`format: "json"`)
 
@@ -603,6 +693,41 @@ ignored (`published_date`, `publishedDate` and `Published Date` are one field):
 A value the declared type cannot hold is also `null`: asking for `title` as an
 `integer` returns `null` instead of a coerced string, and a value outside a declared
 `enum` is dropped rather than sent.
+
+## `/screenshot`
+
+Render one URL in Chromium and get a PNG back. This is the picture the other
+endpoints cannot give you: a page whose layout is the answer.
+
+```bash
+curl -sS -X POST http://localhost:8080/screenshot \
+  -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer $KEY" \
+  -o page.png \
+  -d '{"url": "https://example.com/pricing", "full_page": true, "width": 1280}'
+```
+
+`url` is required (http/https), `full_page` defaults to `false` and `width` defaults
+to `1280` (320–1920; a viewport capture is 900 CSS pixels tall). The response is
+`image/png` with `Content-Length` and `X-Screenshot-URL`; the PNG is cached for
+`SCREENSHOT_TTL` (10m) under url + `full_page` + `width`, and a hit adds
+`X-Screenshot-Cached: true` with byte-identical content.
+
+- `BROWSER_URL` is required. Without it, or with `SCREENSHOT_ENABLED=off`, the
+  endpoint answers `503` instead of disappearing.
+- `SCREENSHOT_TIMEOUT` (20s, 5s–60s) covers DNS, navigation and capture; raise
+  `HTTP_WRITE_TIMEOUT` above it if you raise it.
+- `SCREENSHOT_MAX_BYTES` (8M, 64K–16M) drops an oversized capture with `502` rather
+  than truncating it: half a PNG is not an image.
+- Errors keep the JSON envelope: `400` invalid URL, bad width or a blocked address
+  (a redirect hop included), `502` the browser failed, `503` not configured.
+- SSRF is the extractor's guard, unchanged: the URL is validated before the tab
+  exists and every document navigation afterwards. Images, fonts and media are
+  loaded, unlike in extraction, because a screenshot with its images blocked is a
+  picture of a blank page.
+
+Full detail, including the security rules and the limitations:
+[docs/screenshot.md](docs/screenshot.md).
 
 ## Snapshots
 
