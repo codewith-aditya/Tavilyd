@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>API reference — Tavilyd</title>
-<meta name="description" content="Tavily-compatible /search and /extract, Exa facade, research and usage endpoints with curl examples.">
+<meta name="description" content="Tavily-compatible /search, /extract, snapshots, screenshots, local index, Exa facade, research, MCP and usage endpoints with curl examples.">
 <meta name="theme-color" content="#ececea">
 <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="../assets/site.css?v=6">
@@ -22,29 +22,29 @@
 <main><section style="padding:150px 0 56px"><div class="container">
 <div class="eyebrow">API reference</div><h1 style="max-width:920px">Same shapes. <span class="accent">Your base URL.</span></h1>
 <p class="lead" style="margin-top:20px">Tavily-compatible JSON with <span class="mono">Authorization: Bearer &lt;API_KEY&gt;</span>. The Exa facade accepts <span class="mono">x-api-key</span> too. Local base URL: <span class="mono">http://localhost:8080</span>.</p>
-<div class="toc"><a href="#search">/search</a><a href="#extract">/extract</a><a href="#exa">/exa/*</a><a href="#research">/research</a><a href="#usage">/usage</a></div>
+<div class="toc"><a href="#search">/search</a><a href="#extract">/extract</a><a href="#exa">/exa/*</a><a href="#snapshots">/snapshots</a><a href="#screenshot">/screenshot</a><a href="#index">/index</a><a href="#research">/research</a><a href="#usage">/usage</a></div>
 </div></section>
 <section style="padding-top:0"><div class="container">
 <div class="note" style="margin-bottom:28px"><b>Auth:</b> send the key in the header, never in a URL. The legacy body <span class="mono">api_key</span> is accepted; health endpoints need no key. Rate limit is per key (default 600 RPM, burst 20); quota exhaustion returns 402.</div>
 <div class="grid2">
-<div class="bezel" id="search" data-reveal><div class="in endpoint"><div class="endpoint-head"><span class="method">POST</span><span class="path">/search</span></div><p>Web search + extracted, chunked and reranked content.</p><div class="code-wrap"><button class="btn btn-ghost h28 copy" type="button" data-copy>Copy</button><pre class="code-block"><code>curl -sS -X POST "$BASE_URL/search" \
+<div class="bezel" id="search" data-reveal><div class="in endpoint"><div class="endpoint-head"><span class="method">POST</span><span class="path">/search</span></div><p>Web search + extracted, chunked and reranked content. <span class="mono">stream</span>, <span class="mono">search_depth:"snapshot"</span>, <span class="mono">index_only</span>, and the admin-only <span class="mono">debug_ranking</span>.</p><div class="code-wrap"><button class="btn btn-ghost h28 copy" type="button" data-copy>Copy</button><pre class="code-block"><code>curl -sS -X POST "$BASE_URL/search" \
   -H "Authorization: Bearer &lt;API_KEY&gt;" \
   -H "Content-Type: application/json" \
   -d '{"query":"kubernetes readiness probe",
        "search_depth":"basic",
        "max_results":5}' </code></pre></div></div></div>
-<div class="bezel" id="extract" data-reveal style="--d:.06s"><div class="in endpoint"><div class="endpoint-head"><span class="method">POST</span><span class="path">/extract</span></div><p>Cleaned markdown or text for up to 20 URLs.</p><div class="code-wrap"><button class="btn btn-ghost h28 copy" type="button" data-copy>Copy</button><pre class="code-block"><code>curl -sS -X POST "$BASE_URL/extract" \
+<div class="bezel" id="extract" data-reveal style="--d:.06s"><div class="in endpoint"><div class="endpoint-head"><span class="method">POST</span><span class="path">/extract</span></div><p>Cleaned markdown, text or schema-shaped JSON for up to 20 URLs. PDFs are parsed page by page; <span class="mono">extract_depth:"snapshot"</span> reads only pages cached on or before a date.</p><div class="code-wrap"><button class="btn btn-ghost h28 copy" type="button" data-copy>Copy</button><pre class="code-block"><code>curl -sS -X POST "$BASE_URL/extract" \
   -H "Authorization: Bearer &lt;API_KEY&gt;" \
   -H "Content-Type: application/json" \
   -d '{"urls":["https://example.com"],
        "format":"markdown"}' </code></pre></div></div></div>
-<div class="bezel" id="exa" data-reveal style="--d:.12s"><div class="in endpoint"><div class="endpoint-head"><span class="method">POST</span><span class="path">/exa/search</span></div><p>Exa request/response shape; highlights, text, <span class="mono">costDollars: 0</span>.</p><div class="code-wrap"><button class="btn btn-ghost h28 copy" type="button" data-copy>Copy</button><pre class="code-block"><code>curl -sS -X POST "$BASE_URL/exa/search" \
+<div class="bezel" id="exa" data-reveal style="--d:.12s"><div class="in endpoint"><div class="endpoint-head"><span class="method">POST</span><span class="path">/exa/search</span></div><p>Exa request/response shape; <span class="mono">type=neural/auto/deep</span>, highlights, text and <span class="mono">costDollars: 0</span>.</p><div class="code-wrap"><button class="btn btn-ghost h28 copy" type="button" data-copy>Copy</button><pre class="code-block"><code>curl -sS -X POST "$BASE_URL/exa/search" \
   -H "x-api-key: &lt;API_KEY&gt;" \
   -H "Content-Type: application/json" \
   -d '{"query":"kubernetes readiness probe",
        "type":"auto","numResults":3,
        "contents":{"highlights":true}}' </code></pre></div></div></div>
-<div class="bezel" data-reveal style="--d:.18s"><div class="in endpoint"><div class="endpoint-head"><span class="method">POST</span><span class="path">/exa/contents</span></div><p>Exa contents for known URLs; failures appear under <span class="mono">statuses</span>.</p><div class="code-wrap"><button class="btn btn-ghost h28 copy" type="button" data-copy>Copy</button><pre class="code-block"><code>curl -sS -X POST "$BASE_URL/exa/contents" \
+<div class="bezel" data-reveal style="--d:.18s"><div class="in endpoint"><div class="endpoint-head"><span class="method">POST</span><span class="path">/exa/contents</span></div><p>Exa contents for known URLs; failures appear under <span class="mono">statuses</span>. This is also how a page enters the semantic index for <span class="mono">findSimilar</span>.</p><div class="code-wrap"><button class="btn btn-ghost h28 copy" type="button" data-copy>Copy</button><pre class="code-block"><code>curl -sS -X POST "$BASE_URL/exa/contents" \
   -H "x-api-key: &lt;API_KEY&gt;" \
   -H "Content-Type: application/json" \
   -d '{"ids":["https://en.wikipedia.org/wiki/Kubernetes"],
@@ -57,7 +57,31 @@
 <div class="bezel" id="usage" data-reveal style="--d:.06s"><div class="in endpoint"><div class="endpoint-head"><span class="method">GET</span><span class="path">/usage</span></div><p>Requests, searches, extracts, credits, token estimates and rate-limit metadata.</p><div class="code-wrap"><button class="btn btn-ghost h28 copy" type="button" data-copy>Copy</button><pre class="code-block"><code>curl -sS "$BASE_URL/usage" \
   -H "Authorization: Bearer &lt;API_KEY&gt;" </code></pre></div></div></div>
 </div>
-<div class="bezel" style="margin-top:16px"><div class="in"><table class="table"><thead><tr><th>Status</th><th>When</th></tr></thead><tbody><tr><td><span class="badge">401</span></td><td>missing, invalid, revoked or expired key</td></tr><tr><td><span class="badge">429</span></td><td>per-key rate limit; check <span class="mono">Retry-After</span></td></tr><tr><td><span class="badge">402</span></td><td>credit quota exhausted (<span class="mono">X-Credits-*</span> headers)</td></tr><tr><td><span class="badge">502 / 504</span></td><td>discovery failed / request deadline</td></tr></tbody></table></div></div>
+
+<div class="bezel" id="snapshots" data-reveal><div class="in endpoint"><div class="endpoint-head"><span class="method">GET</span><span class="path">/snapshots/{uid}</span></div><p>Provenance of one captured search: query, <span class="mono">captured_at</span>, <span class="mono">expires_at</span>, cache key and params hash. Scoped to the key that captured it; unknown/expired/foreign UIDs are 404.</p><div class="code-wrap"><button class="btn btn-ghost h28 copy" type="button" data-copy>Copy</button><pre class="code-block"><code>curl -sS "$BASE_URL/snapshots/snap_20261231T124244_0aab94610dc6c71b" \
+  -H "Authorization: Bearer &lt;API_KEY&gt;"</code></pre></div></div></div>
+<div class="bezel" id="screenshot" data-reveal style="--d:.06s"><div class="in endpoint"><div class="endpoint-head"><span class="method">POST</span><span class="path">/screenshot</span></div><p>One URL rendered to a PNG, viewport or full page, cached by URL + full-page + width. Reuses <span class="mono">BROWSER_URL</span> and the SSRF guard.</p><div class="code-wrap"><button class="btn btn-ghost h28 copy" type="button" data-copy>Copy</button><pre class="code-block"><code>curl -sS -X POST "$BASE_URL/screenshot" \
+  -H "Authorization: Bearer &lt;API_KEY&gt;" \
+  -H "Content-Type: application/json" \
+  -d '{"url":"https://example.com","width":1280,"full_page":true}' \
+  -o shot.png</code></pre></div></div></div>
+<div class="bezel" data-reveal style="--d:.12s"><div class="in endpoint"><div class="endpoint-head"><span class="method">POST</span><span class="path">/map · /crawl</span></div><p>Bounded URL discovery and content crawl: robots, sitemaps, depth/breadth/limit. <span class="mono">/crawl</span> returns cleaned content for each page.</p><div class="code-wrap"><button class="btn btn-ghost h28 copy" type="button" data-copy>Copy</button><pre class="code-block"><code>curl -sS -X POST "$BASE_URL/map" \
+  -H "Authorization: Bearer &lt;API_KEY&gt;" \
+  -H "Content-Type: application/json" \
+  -d '{"url":"https://example.com","max_depth":1,"limit":10}'</code></pre></div></div></div>
+<div class="bezel" id="index" data-reveal style="--d:.18s"><div class="in endpoint"><div class="endpoint-head"><span class="method">POST</span><span class="path">/index</span></div><p>Seed the opt-in local BM25 corpus (admin key): <span class="mono">POST /index</span>, <span class="mono">GET /index/stats</span>, <span class="mono">DELETE /index?url=</span>. A search with <span class="mono">index_only:true</span> is answered locally.</p><div class="code-wrap"><button class="btn btn-ghost h28 copy" type="button" data-copy>Copy</button><pre class="code-block"><code>curl -sS -X POST "$BASE_URL/index" \
+  -H "X-API-Key: &lt;ADMIN_KEY&gt;" \
+  -H "Content-Type: application/json" \
+  -d '{"urls":["https://kubernetes.io/docs/concepts/workloads/pods/probes/"],"depth":"basic"}'</code></pre></div></div></div>
+<div class="bezel" data-reveal><div class="in endpoint"><div class="endpoint-head"><span class="method">POST</span><span class="path">/exa/findSimilar</span></div><p>Semantic neighbours of an indexed URL. The seed must be indexed first via <span class="mono">/exa/contents</span>; otherwise the route answers 404 with that exact instruction.</p><div class="code-wrap"><button class="btn btn-ghost h28 copy" type="button" data-copy>Copy</button><pre class="code-block"><code>curl -sS -X POST "$BASE_URL/exa/findSimilar" \
+  -H "x-api-key: &lt;API_KEY&gt;" \
+  -H "Content-Type: application/json" \
+  -d '{"url":"https://kubernetes.io/docs/concepts/workloads/pods/probes/","numResults":5}'</code></pre></div></div></div>
+<div class="bezel" data-reveal style="--d:.06s"><div class="in endpoint"><div class="endpoint-head"><span class="method">POST</span><span class="path">/keys · /feedback</span></div><p>Key lifecycle behind <span class="mono">ADMIN_KEY</span> (create, list, revoke) and per-key retrieval feedback stored for ranking work.</p><div class="code-wrap"><button class="btn btn-ghost h28 copy" type="button" data-copy>Copy</button><pre class="code-block"><code>curl -sS -X POST "$BASE_URL/keys" \
+  -H "X-API-Key: &lt;ADMIN_KEY&gt;" \
+  -H "Content-Type: application/json" \
+  -d '{"label":"agent-1","rate_limit_rps":5}'</code></pre></div></div></div>
+<div class="bezel" style="margin-top:16px"><div class="in"><table class="table"><thead><tr><th>Status</th><th>When</th></tr></thead><tbody><tr><td><span class="badge">401</span></td><td>missing, invalid, revoked or expired key</td></tr><tr><td><span class="badge">429</span></td><td>per-key rate limit; check <span class="mono">Retry-After</span></td></tr><tr><td><span class="badge">402</span></td><td>credit quota exhausted (<span class="mono">X-Credits-*</span> headers)</td></tr><tr><td><span class="badge">400</span></td><td>invalid parameter, PII-blocked query, bad URL or unsupported content type</td></tr><tr><td><span class="badge">403</span></td><td><span class="mono">debug_ranking</span> without the admin credential</td></tr><tr><td><span class="badge">404</span></td><td>unknown snapshot UID, foreign tenant, or unknown route</td></tr><tr><td><span class="badge">502 / 504</span></td><td>discovery failed / request deadline; if SearXNG returns 403 for <span class="mono">format=json</span>, the API reports 502 — enable JSON in SearXNG</td></tr></tbody></table></div></div>
 </div></section></main>
 <footer><div class="container">
   <div class="foot-grid">
@@ -67,7 +91,7 @@
       <p style="margin-top:12px"><a class="github-link" href="https://github.com/codewith-aditya/tavilyd" rel="noopener"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .7a11.3 11.3 0 0 0-3.6 22c.6.1.8-.2.8-.5v-1.8c-3.2.7-3.9-1.5-3.9-1.5-.5-1.3-1.3-1.6-1.3-1.6-1.1-.7.1-.7.1-.7 1.2.1 1.9 1.2 1.9 1.2 1 1.8 2.7 1.3 3.4 1 .1-.8.4-1.3.8-1.6-2.6-.3-5.3-1.3-5.3-5.8 0-1.3.5-2.3 1.2-3.2-.1-.3-.5-1.5.1-3.1 0 0 1-.3 3.2 1.2a11 11 0 0 1 5.8 0C17 4.2 18 4.5 18 4.5c.6 1.6.2 2.8.1 3.1.8.9 1.2 1.9 1.2 3.2 0 4.5-2.7 5.5-5.3 5.8.4.4.8 1.1.8 2.2v3.3c0 .3.2.6.8.5A11.3 11.3 0 0 0 12 .7Z"/></svg> github.com/codewith-aditya/tavilyd</a></p>
     </div>
     <div class="foot"><h4>Product</h4><a href="../docs/">Documentation</a><a href="../api/">API reference</a><a href="../mcp/">MCP server</a><a href="../status/">Live status</a></div>
-    <div class="foot"><h4>Project</h4><a href="https://github.com/codewith-aditya/tavilyd" rel="noopener">GitHub</a><a href="https://github.com/codewith-aditya/tavilyd/releases/tag/v1.0.0" rel="noopener">v1.0.0 release</a><a href="https://github.com/codewith-aditya/tavilyd/blob/release/v1/BENCHMARKS.md" rel="noopener">Benchmarks</a><a href="https://github.com/codewith-aditya/tavilyd/blob/release/v1/SECURITY.md" rel="noopener">Security</a></div>
+    <div class="foot"><h4>Project</h4><a href="https://github.com/codewith-aditya/tavilyd" rel="noopener">GitHub</a><a href="https://github.com/codewith-aditya/tavilyd/releases/tag/v1.2.0" rel="noopener">v1.2.0 release</a><a href="https://github.com/codewith-aditya/tavilyd/blob/release/v1/BENCHMARKS.md" rel="noopener">Benchmarks</a><a href="https://github.com/codewith-aditya/tavilyd/blob/release/v1/SECURITY.md" rel="noopener">Security</a></div>
     <div class="foot"><h4>Legal</h4><a href="../privacy/">Privacy</a><a href="../terms/">Terms</a><a href="https://github.com/codewith-aditya/tavilyd/blob/release/v1/LICENSE" rel="noopener">MIT license</a></div>
   </div>
   <div class="foot-bottom"><span>© 2026 Tavilyd · crafted by <a href="https://www.linkedin.com/in/aditya-wakharkar-29ab10321/" rel="noopener">Tantra AI Labs</a></span><span><a href="https://github.com/codewith-aditya/tavilyd" rel="noopener">Source</a> · <a href="../docs/">Docs</a></span></div>

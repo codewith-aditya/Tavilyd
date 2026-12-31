@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Documentation — Tavilyd</title>
-<meta name="description" content="Tavilyd documentation: README, architecture, benchmarks, security, MCP and deployment state.">
+<meta name="description" content="Tavilyd documentation: minimal profile, API, snapshots, local index, semantic layer, screenshots, PDF, MCP approval, architecture, benchmarks and deployment state.">
 <meta name="theme-color" content="#ececea">
 <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="../assets/site.css?v=6">
@@ -22,28 +22,41 @@
 <main><section style="padding:150px 0 56px"><div class="container">
 <div class="eyebrow">Documentation</div>
 <h1 style="max-width:900px">Every layer, <span class="accent">written down.</span></h1>
-<p class="lead" style="margin-top:20px">Start with the README, then go deep on the API, the search pipeline, MCP, retries and deployment. All docs are in the repository tag.</p>
-<div class="toc"><a href="../api/">API reference</a><a href="../mcp/">MCP setup</a><a href="../status/">Live status</a><a href="https://github.com/codewith-aditya/tavilyd/blob/release/v1/ARCHITECTURE.md">Architecture</a><a href="https://github.com/codewith-aditya/tavilyd/blob/release/v1/BENCHMARKS.md">Benchmarks</a></div>
+<p class="lead" style="margin-top:20px">Start with the README, then go deep on the API, the two-container minimal profile, snapshots, the local index, semantic search, MCP approval and deployment. All docs are in the repository tag.</p>
+<div class="toc"><a href="../api/">API reference</a><a href="../mcp/">MCP setup</a><a href="../status/">Live status</a><a href="https://github.com/codewith-aditya/tavilyd/blob/release/v1/docs/minimal.md">Minimal setup</a><a href="https://github.com/codewith-aditya/tavilyd/blob/release/v1/ARCHITECTURE.md">Architecture</a><a href="https://github.com/codewith-aditya/tavilyd/blob/release/v1/BENCHMARKS.md">Benchmarks</a></div>
 </div></section>
 <section style="padding-top:0"><div class="container"><div class="doc-grid">
 <a class="bezel doc-card" href="https://github.com/codewith-aditya/tavilyd/blob/release/v1/README.md" rel="noopener"><div class="in"><div class="mono">Start here</div><h3>README</h3><p>What it is, quickstart, GPU setup, configuration and compatibility notes.</p><div class="arrow">GitHub →</div></div></a>
 <a class="bezel doc-card" href="https://github.com/codewith-aditya/tavilyd/blob/release/v1/ARCHITECTURE.md" rel="noopener"><div class="in"><div class="mono">Systems</div><h3>Architecture</h3><p>Services, request lifecycle, discovery, extraction, caching and security.</p><div class="arrow">GitHub →</div></div></a>
 <a class="bezel doc-card" href="https://github.com/codewith-aditya/tavilyd/blob/release/v1/BENCHMARKS.md" rel="noopener"><div class="in"><div class="mono">Evidence</div><h3>Benchmarks</h3><p>Latency, 60/100-query judged evals, engine, proxy and GPU numbers.</p><div class="arrow">GitHub →</div></div></a>
-<a class="bezel doc-card" href="../mcp/"><div class="in"><div class="mono">Agents</div><h3>MCP server</h3><p>stdio/HTTP transport, five tools, Claude Code and Hermes setup.</p><div class="arrow">Open →</div></div></a>
+<a class="bezel doc-card" href="../mcp/"><div class="in"><div class="mono">Agents</div><h3>MCP server</h3><p>stdio/HTTP transport, six tools, two-step crawl approval, Claude Code and Hermes setup.</p><div class="arrow">Open →</div></div></a>
 <a class="bezel doc-card" href="https://github.com/codewith-aditya/tavilyd/blob/release/v1/SECURITY.md" rel="noopener"><div class="in"><div class="mono">Trust</div><h3>Security</h3><p>Private reporting, scope, safe harbour and operator hardening.</p><div class="arrow">GitHub →</div></div></a>
+<a class="bezel doc-card" href="https://github.com/codewith-aditya/tavilyd/blob/release/v1/BENCHMARKS.md#quality--bm25-vs-jina-reranker-v2--2026-12-31" rel="noopener"><div class="in"><div class="mono">Evidence</div><h3>BM25 vs reranker</h3><p>Same 91 candidates, Jina reranker-v2 reference: 6/10 composite, top-5 64%, nDCG@5 0.755.</p><div class="arrow">GitHub →</div></div></a>
 <a class="bezel doc-card" href="https://github.com/codewith-aditya/tavilyd/blob/release/v1/docs/STATE.md" rel="noopener"><div class="in"><div class="mono">Operations</div><h3>Deployment state</h3><p>Env vars, current production config, known traps and backlog.</p><div class="arrow">GitHub →</div></div></a>
 <a class="bezel doc-card" href="https://github.com/codewith-aditya/tavilyd/blob/release/v1/docs/mcp-architecture.md" rel="noopener"><div class="in"><div class="mono">Deep dive</div><h3>MCP architecture</h3><p>JSON-RPC lifecycle, tool map, transport security and failure modes.</p><div class="arrow">GitHub →</div></div></a>
-<a class="bezel doc-card" href="https://github.com/codewith-aditya/tavilyd/blob/release/v1/docs/search-architecture.md" rel="noopener"><div class="in"><div class="mono">Deep dive</div><h3>Search architecture</h3><p>Direct/proxy discovery, tiered extraction, reranking and floors.</p><div class="arrow">GitHub →</div></div></a>
-<a class="bezel doc-card" href="https://github.com/codewith-aditya/tavilyd/blob/release/v1/docs/tavilyd-gpu-architecture.md" rel="noopener"><div class="in"><div class="mono">Deep dive</div><h3>GPU architecture</h3><p>Reranker sidecar, CDI, Pascal constraints, FP16 and VRAM.</p><div class="arrow">GitHub →</div></div></a>
+<a class="bezel doc-card" href="https://github.com/codewith-aditya/tavilyd/blob/release/v1/docs/search-architecture.md" rel="noopener"><div class="in"><div class="mono">Deep dive</div><h3>Search architecture</h3><p>Direct/proxy discovery, tiered extraction, reranking, provenance and floors.</p><div class="arrow">GitHub →</div></div></a>
+<a class="bezel doc-card" href="https://github.com/codewith-aditya/tavilyd/blob/release/v1/docs/tavilyd-gpu-architecture.md" rel="noopener"><div class="in"><div class="mono">Deep dive</div><h3>GPU architecture</h3><p>Reranker sidecar, CDI, FP16, VRAM, Jina/TEI compatibility and BM25 fallback.</p><div class="arrow">GitHub →</div></div></a>
+
+<a class="bezel doc-card" href="https://github.com/codewith-aditya/tavilyd/blob/release/v1/docs/minimal.md" rel="noopener"><div class="in"><div class="mono">Onboarding</div><h3>Minimal setup</h3><p>Two containers (api + searxng), BM25 only, no Redis/GPU/Chromium, with the 502/JSON troubleshooting.</p><div class="arrow">GitHub →</div></div></a>
+<a class="bezel doc-card" href="https://github.com/codewith-aditya/tavilyd/blob/release/v1/docs/index.md" rel="noopener"><div class="in"><div class="mono">Corpus</div><h3>Local index</h3><p>Opt-in BM25 corpus behind <span class="mono">index_only</span>: seeding, caps and persistence.</p><div class="arrow">GitHub →</div></div></a>
+<a class="bezel doc-card" href="https://github.com/codewith-aditya/tavilyd/blob/release/v1/docs/semantic-layer.md" rel="noopener"><div class="in"><div class="mono">Semantic</div><h3>Embeddings + file store</h3><p>Exa neural search, <span class="mono">findSimilar</span>, and a vector index that survives a restart.</p><div class="arrow">GitHub →</div></div></a>
+<a class="bezel doc-card" href="https://github.com/codewith-aditya/tavilyd/blob/release/v1/docs/screenshot.md" rel="noopener"><div class="in"><div class="mono">Media</div><h3>Screenshots</h3><p><span class="mono">POST /screenshot</span>: viewport or full page, cache, SSRF and error mapping.</p><div class="arrow">GitHub →</div></div></a>
+<a class="bezel doc-card" href="https://github.com/codewith-aditya/tavilyd/blob/release/v1/docs/SCALING.md" rel="noopener"><div class="in"><div class="mono">Operations</div><h3>Scaling</h3><p>What is shared across replicas, what is per-process, and the edge load balancer.</p><div class="arrow">GitHub →</div></div></a>
 </div></div></section>
 <section style="padding-top:0"><div class="container"><div class="sec-head"><div><div class="eyebrow">Reference</div><h2>Endpoints <span class="accent">at a glance.</span></h2></div><p class="lead">Tavily-compatible routes plus the Exa facade. Unknown request fields are ignored.</p></div>
 <div class="bezel"><div class="in"><table class="table"><thead><tr><th>Method</th><th>Path</th><th>Purpose</th></tr></thead><tbody>
-<tr><td><span class="badge dark">POST</span></td><td><span class="mono">/search</span></td><td>web search + extracted/reranked content</td></tr>
-<tr><td><span class="badge dark">POST</span></td><td><span class="mono">/extract</span></td><td>markdown/text for up to 20 URLs</td></tr>
-<tr><td><span class="badge">POST</span></td><td><span class="mono">/exa/search</span></td><td>Exa-compatible search facade</td></tr>
+<tr><td><span class="badge dark">POST</span></td><td><span class="mono">/search</span></td><td>web search + extracted/reranked content; <span class="mono">stream</span>, <span class="mono">snapshot</span>, <span class="mono">index_only</span>, admin <span class="mono">debug_ranking</span></td></tr>
+<tr><td><span class="badge dark">POST</span></td><td><span class="mono">/extract</span></td><td>markdown/text/JSON for 20 URLs; PDF page extraction and <span class="mono">extract_depth=snapshot</span></td></tr>
+<tr><td><span class="badge">POST</span></td><td><span class="mono">/exa/search</span></td><td>Exa-compatible search facade; <span class="mono">neural/auto/deep</span></td></tr>
 <tr><td><span class="badge">POST</span></td><td><span class="mono">/exa/contents</span></td><td>Exa-compatible contents facade</td></tr>
-<tr><td><span class="badge dark">POST</span></td><td><span class="mono">/research</span></td><td>Qwen deep research, SSE + polling</td></tr>
-<tr><td><span class="badge dark">GET</span></td><td><span class="mono">/usage</span></td><td>per-key requests, credits, tokens; <span class="mono">?period=month</span> for a billing window</td></tr>
+<tr><td><span class="badge">POST</span></td><td><span class="mono">/exa/findSimilar</span></td><td>semantic neighbours of an indexed URL</td></tr>
+<tr><td><span class="badge dark">POST</span></td><td><span class="mono">/research</span></td><td>Qwen deep research, SSE + polling, optional <span class="mono">browse:true</span></td></tr>
+<tr><td><span class="badge dark">POST</span></td><td><span class="mono">/screenshot</span></td><td>one URL → PNG, viewport or full page, cached</td></tr>
+<tr><td><span class="badge dark">POST</span></td><td><span class="mono">/map</span> · <span class="mono">/crawl</span></td><td>bounded URL discovery and content crawl</td></tr>
+<tr><td><span class="badge dark">POST</span></td><td><span class="mono">/index</span> · <span class="mono">GET /index/stats</span></td><td>seed the BM25 corpus (admin), read counters</td></tr>
+<tr><td><span class="badge dark">GET</span></td><td><span class="mono">/snapshots/{uid}</span></td><td>provenance of one captured search</td></tr>
+<tr><td><span class="badge dark">GET</span></td><td><span class="mono">/usage</span></td><td>per-key requests, credits, tokens; <span class="mono">?period=month</span></td></tr>
+<tr><td><span class="badge">POST</span></td><td><span class="mono">/keys</span> · <span class="mono">/feedback</span></td><td>key lifecycle (admin) and retrieval feedback</td></tr>
 <tr><td><span class="badge">POST</span></td><td><span class="mono">any + Idempotency-Key</span></td><td>safe retries: the stored response is replayed, no double charge</td></tr>
 <tr><td><span class="badge dark">GET</span></td><td><span class="mono">/health</span></td><td>core + optional dependency status</td></tr>
 </tbody></table></div></div></div></section></main>
@@ -55,7 +68,7 @@
       <p style="margin-top:12px"><a class="github-link" href="https://github.com/codewith-aditya/tavilyd" rel="noopener"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .7a11.3 11.3 0 0 0-3.6 22c.6.1.8-.2.8-.5v-1.8c-3.2.7-3.9-1.5-3.9-1.5-.5-1.3-1.3-1.6-1.3-1.6-1.1-.7.1-.7.1-.7 1.2.1 1.9 1.2 1.9 1.2 1 1.8 2.7 1.3 3.4 1 .1-.8.4-1.3.8-1.6-2.6-.3-5.3-1.3-5.3-5.8 0-1.3.5-2.3 1.2-3.2-.1-.3-.5-1.5.1-3.1 0 0 1-.3 3.2 1.2a11 11 0 0 1 5.8 0C17 4.2 18 4.5 18 4.5c.6 1.6.2 2.8.1 3.1.8.9 1.2 1.9 1.2 3.2 0 4.5-2.7 5.5-5.3 5.8.4.4.8 1.1.8 2.2v3.3c0 .3.2.6.8.5A11.3 11.3 0 0 0 12 .7Z"/></svg> github.com/codewith-aditya/tavilyd</a></p>
     </div>
     <div class="foot"><h4>Product</h4><a href="../docs/">Documentation</a><a href="../api/">API reference</a><a href="../mcp/">MCP server</a><a href="../status/">Live status</a></div>
-    <div class="foot"><h4>Project</h4><a href="https://github.com/codewith-aditya/tavilyd" rel="noopener">GitHub</a><a href="https://github.com/codewith-aditya/tavilyd/releases/tag/v1.0.0" rel="noopener">v1.0.0 release</a><a href="https://github.com/codewith-aditya/tavilyd/blob/release/v1/BENCHMARKS.md" rel="noopener">Benchmarks</a><a href="https://github.com/codewith-aditya/tavilyd/blob/release/v1/SECURITY.md" rel="noopener">Security</a></div>
+    <div class="foot"><h4>Project</h4><a href="https://github.com/codewith-aditya/tavilyd" rel="noopener">GitHub</a><a href="https://github.com/codewith-aditya/tavilyd/releases/tag/v1.2.0" rel="noopener">v1.2.0 release</a><a href="https://github.com/codewith-aditya/tavilyd/blob/release/v1/BENCHMARKS.md" rel="noopener">Benchmarks</a><a href="https://github.com/codewith-aditya/tavilyd/blob/release/v1/SECURITY.md" rel="noopener">Security</a></div>
     <div class="foot"><h4>Legal</h4><a href="../privacy/">Privacy</a><a href="../terms/">Terms</a><a href="https://github.com/codewith-aditya/tavilyd/blob/release/v1/LICENSE" rel="noopener">MIT license</a></div>
   </div>
   <div class="foot-bottom"><span>© 2026 Tavilyd · crafted by <a href="https://www.linkedin.com/in/aditya-wakharkar-29ab10321/" rel="noopener">Tantra AI Labs</a></span><span><a href="https://github.com/codewith-aditya/tavilyd" rel="noopener">Source</a> · <a href="../docs/">Docs</a></span></div>

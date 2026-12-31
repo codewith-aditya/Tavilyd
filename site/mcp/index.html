@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>MCP server — Tavilyd</title>
-<meta name="description" content="Set up the Tavilyd MCP server in Claude Code, Hermes or any MCP client. Five tools, stdio and private HTTP.">
+<meta name="description" content="Set up the Tavilyd MCP server in Claude Code, Hermes or any MCP client. Six tools, two-step human approval for large crawls, stdio and private HTTP.">
 <meta name="theme-color" content="#ececea">
 <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="../assets/site.css?v=6">
@@ -21,17 +21,47 @@
 </header>
 <main><section style="padding:150px 0 56px"><div class="container">
 <div class="eyebrow">Model Context Protocol</div><h1 style="max-width:900px">Give Claude <span class="accent">a search tool.</span></h1>
-<p class="lead" style="margin-top:20px">A stdio/HTTP adapter over the same API. Five tools, no second backend, no bypass of auth, quotas or caching.</p>
-<div class="hero-actions" style="margin-top:24px"><a class="btn btn-primary h44" href="https://github.com/codewith-aditya/tavilyd/releases/download/v1.0.0/tavilyd-mcp_1.0.1_windows_amd64.exe" rel="noopener">Download Windows MCP</a><a class="btn btn-secondary h44" href="https://github.com/codewith-aditya/tavilyd/blob/release/v1/docs/mcp.md" rel="noopener">MCP docs</a></div>
+<p class="lead" style="margin-top:20px">A stdio/HTTP adapter over the same API. Six tools, no second backend, no bypass of auth, quotas or caching. Large crawls stop and ask a human first.</p>
+<div class="hero-actions" style="margin-top:24px"><a class="btn btn-primary h44" href="https://github.com/codewith-aditya/tavilyd/releases/download/v1.2.0/tavilyd-mcp_1.2.0_windows_amd64.exe" rel="noopener">Download Windows MCP</a><a class="btn btn-secondary h44" href="https://github.com/codewith-aditya/tavilyd/blob/release/v1/docs/mcp.md" rel="noopener">MCP docs</a></div>
 </div></section>
-<section style="padding-top:0"><div class="container"><div class="bezel panel" data-reveal><div class="in" style="padding:6px"><img class="mcp-demo" src="../assets/mcp-demo-video.gif" alt="Claude Code using the tavilyd MCP server to search and return live results"></div></div><p style="font-size:11.5px;margin-top:10px;color:#8b9096;font-family:var(--mono)">Actual stdio run: connect → call tavily-search → MCP output → Claude Code final answer. No keys in the capture.</p></div></section>
-<section style="padding-top:0"><div class="container"><div class="sec-head"><div><div class="eyebrow">Five tools</div><h2>One adapter. <span class="accent">Five verbs.</span></h2></div><p class="lead">Tool results are normal MCP content blocks; errors set <span class="mono">isError:true</span> rather than breaking the transport.</p></div><div class="tools"><div class="tool"><b>tavily-search</b>query → /search</div><div class="tool"><b>tavily-extract</b>urls → /extract</div><div class="tool"><b>tavily-map</b>url → /map</div><div class="tool"><b>tavily-crawl</b>url → /crawl</div><div class="tool"><b>tavily-research</b>input → /research</div></div></div></section>
+<section style="padding-top:0"><div class="container"><div class="bezel panel" data-reveal><div class="in" style="padding:18px"><pre class="code-block" style="margin:0"><code>$ claude mcp list
+tavilyd  &#10003; Connected  transport: stdio
+tools:  tavily-search     tavily-extract   tavily-map
+        tavily-crawl      tavily-crawl-confirm   tavily-research
+
+&gt; tavily-crawl { url: "https://docs.example.com", limit: 26 }
+&lt; approval_required  · 26 pages · signed token · 5 min
+&gt; tavily-crawl-confirm { confirmation_token: "tvly-approval..." }
+&lt; 200  · 26 pages crawled · audit: requested/approved/executed</code></pre></div></div><p style="font-size:11.5px;margin-top:10px;color:#8b9096;font-family:var(--mono)">Six tools, including the two-step crawl approval: request → human approval → confirm → audit line. No keys in the capture.</p></div></section>
+<section style="padding-top:0"><div class="container"><div class="sec-head"><div><div class="eyebrow">Six tools</div><h2>One adapter. <span class="accent">Six verbs.</span></h2></div><p class="lead">Tool results are normal MCP content blocks; errors set <span class="mono">isError:true</span> rather than breaking the transport.</p></div><div class="tools"><div class="tool"><b>tavily-search</b>query → /search</div><div class="tool"><b>tavily-extract</b>urls → /extract</div><div class="tool"><b>tavily-map</b>url → /map</div><div class="tool"><b>tavily-crawl</b>url → /crawl (gated)</div><div class="tool"><b>tavily-crawl-confirm</b>token → /crawl</div><div class="tool"><b>tavily-research</b>input → /research</div></div></div></section>
+
+<section style="padding-top:0"><div class="container"><div class="bezel panel" data-reveal><div class="in" style="padding:28px">
+<div class="eyebrow">Human approval</div><h2 style="margin-top:12px">A large crawl <span class="accent">waits for a human.</span></h2>
+<p style="max-width:820px;margin-top:12px">A crawl is the only MCP tool that can spend unbounded work from one call. <span class="mono">tavily-crawl</span> does not start a large one on its own: it returns an <span class="mono">approval_required</span> document with a signed, single-use, five-minute token. A second tool, <span class="mono">tavily-crawl-confirm</span>, redeems the token and executes exactly the approved arguments.</p>
+<div class="grid2" style="margin-top:22px">
+  <div><div class="mono-label">Gate</div><p>Effective limit = request limit or the API default 50; depth = request depth or 1. Approval is required when limit &gt; <span class="mono">TAVILYD_MCP_CRAWL_APPROVAL_LIMIT</span> (default 25) or depth &gt; 2. <span class="mono">limit=0</span> gates every crawl.</p><div class="code-wrap" style="margin-top:12px"><button class="btn btn-ghost h28 copy" type="button" data-copy>Copy</button><pre class="code-block"><code>{
+  "status": "approval_required",
+  "reason": "limit 26 exceeds the 25-page approval limit",
+  "effective_limit": 26,
+  "effective_depth": 1,
+  "estimated_pages": 26,
+  "confirmation_token": "tvly-approval...",
+  "expires_at": "2026-12-31T12:44:19Z"
+}</code></pre></div></div>
+  <div><div class="mono-label">Confirm</div><p>Show the requested crawl to a human; only then call <span class="mono">tavily-crawl-confirm</span> with the token and no other arguments. Tampered, expired, reused or argument-mismatched tokens are rejected. <span class="mono">TAVILYD_MCP_AUDIT_LOG</span> writes requested/approved/executed/rejected JSONL.</p><div class="code-wrap" style="margin-top:12px"><button class="btn btn-ghost h28 copy" type="button" data-copy>Copy</button><pre class="code-block"><code>{
+  "name": "tavily-crawl-confirm",
+  "arguments": {
+    "confirmation_token": "tvly-approval..."
+  }
+}</code></pre></div><p style="font-size:12.5px;margin-top:10px">Env: <span class="mono">TAVILYD_MCP_CRAWL_APPROVAL_LIMIT</span>, <span class="mono">TAVILYD_MCP_APPROVAL_SECRET</span>, <span class="mono">TAVILYD_MCP_AUDIT_LOG</span>.</p></div>
+</div>
+</div></div></div></section>
 <section style="padding-top:0"><div class="container"><div class="grid2"><div><div class="eyebrow" style="margin-bottom:18px">Setup</div><div class="step"><div class="step-num">01</div><div><h3>Build the adapter</h3><p>One static Go binary; it reads two env vars and speaks JSON-RPC on stdio.</p><div class="code-wrap"><button class="btn btn-ghost h28 copy" type="button" data-copy>Copy</button><pre class="code-block"><code>go build -o bin/mcp ./cmd/mcp
 
 MCP_API_URL=http://localhost:8080 \
-MCP_API_KEY=&lt;API_KEY&gt; ./bin/mcp</code></pre></div><p style="margin-top:10px;font-size:13px;color:#4b5563">Or run the published image: <span class="mono">docker run -p 8090:8090 -e MCP_API_URL=http://host.docker.internal:8080 -e MCP_API_KEY=&lt;API_KEY&gt; ghcr.io/codewith-aditya/tavilyd-mcp:1.0.1</span> (HTTP mode on :8090, or pass arguments for stdio).</p></div></div><div class="step"><div class="step-num">02</div><div><h3>Add to Claude Code</h3><p>Use <span class="mono">add-json</span> on Windows to avoid PowerShell quote mangling, or a wrapper <span class="mono">.cmd</span>.</p><div class="code-wrap"><button class="btn btn-ghost h28 copy" type="button" data-copy>Copy</button><pre class="code-block"><code>claude mcp add-json -s user tavilyd ^
+MCP_API_KEY=&lt;API_KEY&gt; ./bin/mcp</code></pre></div><p style="margin-top:10px;font-size:13px;color:#4b5563">Or run the published image: <span class="mono">docker run -p 8090:8090 -e MCP_API_URL=http://host.docker.internal:8080 -e MCP_API_KEY=&lt;API_KEY&gt; ghcr.io/codewith-aditya/tavilyd-mcp:1.2.0</span> (HTTP mode on :8090, or pass arguments for stdio).</p></div></div><div class="step"><div class="step-num">02</div><div><h3>Add to Claude Code</h3><p>Use <span class="mono">add-json</span> on Windows to avoid PowerShell quote mangling, or a wrapper <span class="mono">.cmd</span>.</p><div class="code-wrap"><button class="btn btn-ghost h28 copy" type="button" data-copy>Copy</button><pre class="code-block"><code>claude mcp add-json -s user tavilyd ^
   "{\"type\":\"stdio\",
-    \"command\":\"C:\\tavilyd\\tavilyd-mcp_1.0.1_windows_amd64.exe\",
+    \"command\":\"C:\\tavilyd\\tavilyd-mcp_1.2.0_windows_amd64.exe\",
     \"env\":{\"MCP_API_URL\":\"http://localhost:8080\",
              \"MCP_API_KEY\":\"&lt;API_KEY&gt;\"}}"</code></pre></div></div></div><div class="step"><div class="step-num">03</div><div><h3>Ask for a search</h3><p>Claude discovers the tool from <span class="mono">tools/list</span>; no prompt plumbing.</p><div class="code-wrap"><button class="btn btn-ghost h28 copy" type="button" data-copy>Copy</button><pre class="code-block"><code>Use tavily-search to search
 "kubernetes readiness probe"
@@ -46,7 +76,7 @@ and show the top 3 titles.</code></pre></div></div></div></div>
       }
     }
   }
-}</code></pre></div><div class="note" style="margin-top:16px"><b>Security:</b> HTTP mode (<span class="mono">mcp -http 127.0.0.1:8090</span>) has no auth of its own. Keep it on loopback/Tailscale or put an authenticated proxy in front. The MCP process spends the configured API key.</div><div class="note" style="margin-top:12px"><b>Limits:</b> 300 s MCP HTTP timeout; no MCP streaming yet; API errors 401/429/402 surface as tool errors. Check <a href="../status/" style="color:#0b7a3f">live status</a> if tools connect but results are empty.</div></div></div></div></section></main>
+}</code></pre></div><div class="note" style="margin-top:16px"><b>Security:</b> HTTP mode (<span class="mono">mcp -http 127.0.0.1:8090</span>) has no auth of its own. Keep it on loopback/Tailscale or put an authenticated proxy in front. The MCP process spends the configured API key.</div><div class="note" style="margin-top:12px"><b>Limits:</b> 300 s MCP HTTP timeout; no MCP streaming yet; API errors 401/429/402 surface as tool errors. Large crawls require the approval token above; direct <span class="mono">POST /crawl</span> callers are outside this gate. Check <a href="../status/" style="color:#0b7a3f">live status</a> if tools connect but results are empty.</div></div></div></div></section></main>
 <footer><div class="container">
   <div class="foot-grid">
     <div class="foot foot-brand">
@@ -55,7 +85,7 @@ and show the top 3 titles.</code></pre></div></div></div></div>
       <p style="margin-top:12px"><a class="github-link" href="https://github.com/codewith-aditya/tavilyd" rel="noopener"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .7a11.3 11.3 0 0 0-3.6 22c.6.1.8-.2.8-.5v-1.8c-3.2.7-3.9-1.5-3.9-1.5-.5-1.3-1.3-1.6-1.3-1.6-1.1-.7.1-.7.1-.7 1.2.1 1.9 1.2 1.9 1.2 1 1.8 2.7 1.3 3.4 1 .1-.8.4-1.3.8-1.6-2.6-.3-5.3-1.3-5.3-5.8 0-1.3.5-2.3 1.2-3.2-.1-.3-.5-1.5.1-3.1 0 0 1-.3 3.2 1.2a11 11 0 0 1 5.8 0C17 4.2 18 4.5 18 4.5c.6 1.6.2 2.8.1 3.1.8.9 1.2 1.9 1.2 3.2 0 4.5-2.7 5.5-5.3 5.8.4.4.8 1.1.8 2.2v3.3c0 .3.2.6.8.5A11.3 11.3 0 0 0 12 .7Z"/></svg> github.com/codewith-aditya/tavilyd</a></p>
     </div>
     <div class="foot"><h4>Product</h4><a href="../docs/">Documentation</a><a href="../api/">API reference</a><a href="../mcp/">MCP server</a><a href="../status/">Live status</a></div>
-    <div class="foot"><h4>Project</h4><a href="https://github.com/codewith-aditya/tavilyd" rel="noopener">GitHub</a><a href="https://github.com/codewith-aditya/tavilyd/releases/tag/v1.0.0" rel="noopener">v1.0.0 release</a><a href="https://github.com/codewith-aditya/tavilyd/blob/release/v1/BENCHMARKS.md" rel="noopener">Benchmarks</a><a href="https://github.com/codewith-aditya/tavilyd/blob/release/v1/SECURITY.md" rel="noopener">Security</a></div>
+    <div class="foot"><h4>Project</h4><a href="https://github.com/codewith-aditya/tavilyd" rel="noopener">GitHub</a><a href="https://github.com/codewith-aditya/tavilyd/releases/tag/v1.2.0" rel="noopener">v1.2.0 release</a><a href="https://github.com/codewith-aditya/tavilyd/blob/release/v1/BENCHMARKS.md" rel="noopener">Benchmarks</a><a href="https://github.com/codewith-aditya/tavilyd/blob/release/v1/SECURITY.md" rel="noopener">Security</a></div>
     <div class="foot"><h4>Legal</h4><a href="../privacy/">Privacy</a><a href="../terms/">Terms</a><a href="https://github.com/codewith-aditya/tavilyd/blob/release/v1/LICENSE" rel="noopener">MIT license</a></div>
   </div>
   <div class="foot-bottom"><span>© 2026 Tavilyd · crafted by <a href="https://www.linkedin.com/in/aditya-wakharkar-29ab10321/" rel="noopener">Tantra AI Labs</a></span><span><a href="https://github.com/codewith-aditya/tavilyd" rel="noopener">Source</a> · <a href="../docs/">Docs</a></span></div>
