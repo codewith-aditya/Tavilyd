@@ -12,6 +12,7 @@ reference; deeper detail lives in the linked files.
 | [MCP server](docs/mcp.md) | stdio + HTTP MCP tools, 6 tools, large-crawl human approval, Claude Code setup, working GIF, security |
 | [MCP architecture](docs/mcp-architecture.md) | adapter topology, JSON-RPC lifecycle, tool map, failure modes |
 | [Minimal setup](docs/minimal.md) | two-container BM25-only profile: quick start, auth, limits, health, 502 troubleshooting |
+| [Upgrading](docs/UPGRADING.md) | safe upgrade for git/Compose installs, backups, tags, rollback and binary installs |
 | [Search architecture](docs/search-architecture.md) | discovery, extraction, reranking, floors and budgets |
 | [Semantic layer](docs/semantic-layer.md) | embedders, the local index, hybrid scoring and `findSimilar` |
 | [Screenshot endpoint](docs/screenshot.md) | `POST /screenshot`: render modes, caching, error mapping, SSRF rules |

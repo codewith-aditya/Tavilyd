@@ -7,6 +7,7 @@
 # Build artefacts
 bin/
 dist/
+backups/
 coverage.out
 *.test
 

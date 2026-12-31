@@ -199,6 +199,20 @@ including auth, limits, health semantics and the 502/JSON troubleshooting step, 
 
 ---
 
+## Upgrading
+
+A clone is a snapshot; it does not update itself. From the repository root:
+
+```bash
+scripts/upgrade.sh --check     # preflight only
+scripts/upgrade.sh --yes       # backup, pull, build, up, health check
+```
+
+The script backs up `.env`, Compose files, Redis and the local index/vector
+files, refuses a dirty worktree unless `--allow-dirty`, and prints the previous
+commit for rollback. The manual steps, binary installs, Windows notes and
+compatibility details are in [docs/UPGRADING.md](docs/UPGRADING.md).
+
 ## Endpoints
 
 | Route | What it does |
@@ -314,6 +328,7 @@ never rejected.
 | [Scaling](docs/SCALING.md) | more than one replica: what is shared, what is not, load balancer, failover |
 | [MCP server](docs/mcp.md) · [MCP architecture](docs/mcp-architecture.md) | stdio + HTTP tools, client setup, JSON-RPC lifecycle; large crawls require a signed human-approval token |
 | [Minimal setup](docs/minimal.md) | two-container BM25-only profile: quick start, auth, limits, 502 troubleshooting |
+| [Upgrading](docs/UPGRADING.md) | safe upgrade for git/Compose installs, backups, tags, rollback and binary installs |
 | [Search architecture](docs/search-architecture.md) | discovery, extraction, reranking, floors, budgets |
 | [Semantic layer](docs/semantic-layer.md) | Exa embeddings, hybrid ranking, `findSimilar`, and where the index lives (memory or a file that survives restarts) |
 | [Local index](docs/index.md) | opt-in BM25 corpus behind `index_only`, seeding, caps, persistence |
