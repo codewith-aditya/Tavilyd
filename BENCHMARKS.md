@@ -105,6 +105,204 @@ instance) is the floor. Earlier, direct-only discovery reached `basic` p50
 `X-Timing` reports these stages on every response. Tier-1 and search overlap
 partially; totals are wall-clock, not a sum of stages.
 
+## Feature verification and latency — 2026-12-31
+
+These numbers are from a second, deliberately smaller host than the deployment
+host above: Windows 11, Intel i5-11400H (6C/12T), 16 GB RAM, Docker Desktop.
+The API is one process, Redis and SearXNG run locally, and `RERANK_PROVIDER=none`
+(BM25 ranking, no GPU cross-encoder). Browser features use headless Chrome 159;
+research uses Qwen4 over HTTP; embeddings use bge-m3 over HTTP. Absolute latency
+is therefore **not** comparable to the GPU sections above; the status column and
+the warm/cold ratio are the useful parts.
+
+### Search
+
+| case | ok | p50 | p95 | notes |
+|---|---:|---:|---:|---|
+| cold, 10 unique queries, sequential | 10/10 | **2811 ms** | 3336 ms | min 1897 ms, max 4200 ms |
+| cold, 6 unique queries, concurrency 3 | 6/6 | **4501 ms** | 4777 ms | wall 10.0 s, 0.60 queries/s |
+| warm, same query, 10 requests, concurrency 5 | 10/10 | **3.2 ms** | 8.7 ms | 281 req/s, in-process cache |
+| `include_answer` | 200 | **3900 ms** | — | answer 403 chars after `LLM_ANSWER_TIMEOUT=10s` |
+
+The default `LLM_ANSWER_TIMEOUT` is 1.5 s; with a remote LLM that is too short and
+the response carries `X-Answer-Status: unavailable`. Raising it to 10 s produced
+the answer above at no extra search latency.
+
+SSE, same query:
+
+| event | time |
+|---|---:|
+| `meta` | 4 ms |
+| `discovery` stage | 927 ms |
+| `results` stage | 2922 ms |
+| `done` | 2923 ms |
+
+### Feature matrix
+
+| feature | HTTP | time | actual output |
+|---|---:|---:|---|
+| snapshot capture | 200 | 1970 ms | 3 results, `snapshot_uid` returned |
+| snapshot replay | 200 | **2 ms** | same UID, 3 results, `X-Snapshot: 20261231` |
+| `GET /snapshots/{uid}` | 200 | <5 ms | query, `captured_at`, `expires_at`, cache key, params hash |
+| screenshot (example.com, 640 px) | 200 | 1320 ms | 61,955-byte PNG |
+| PDF extract (2-page fixture) | 200 | 1320 ms | 142 chars, `## Page 2` present |
+| structured extract (`format=json`) | 200 | 710 ms | `deterministic`, title/description/word_count |
+| index seed (2 local pages) | 201 | 30 ms | 2 indexed, 0 failed |
+| `index_only` search | 200 | **3 ms** | `X-Search-Source: index`, 1 result |
+| `/exa/contents` (2 local pages) | 200 | 940 ms | 2 results, 0 failed statuses |
+| `/exa/search` neural | 200 | 5270 ms | 3 results, semantic scores 0.560/0.587/0.364 |
+| `/exa/findSimilar` | 200 | **20 ms** | 3 neighbours |
+| `/map` (example.com) | 200 | 560 ms | 0 URLs — the page has no links, correct |
+| `/crawl` (example.com, limit 2) | 200 | 1740 ms | 1 page extracted |
+| research, `browse:true` | 200 | **30.1 s** | 4 browser steps, 5 sources, 3905-char report |
+| MCP large-crawl approval | — | **1 ms** | `approval_required`, 26 pages, signed token |
+| MCP confirm + real crawl | 200 | **412 ms** | `isError:false`, crawl result returned |
+| MCP token replay | — | <1 ms | `token_already_used` rejected |
+| minimal 2-container stack | 200 | **3410 ms** | 5/5 unique queries, p95 3420 ms, BM25 only |
+
+All feature calls returned the expected status: 14/14 error cases matched their
+documented codes (401 missing/bad key, 400 missing query / `max_results=21` /
+PII email / bad URL / bad depth / `index_only+stream` / private screenshot /
+width 9999, 403 customer `debug_ranking`, 404 unknown route, 200 admin
+`debug_ranking`).
+
+### What these numbers say
+
+- **Warm-cache search is ~870× faster than cold** on this host (3.2 ms vs 2811 ms).
+  That is the local index/cache argument in one line.
+- **Cold concurrency does not scale linearly** with a single SearXNG: 3 concurrent
+  queries moved p50 from 2.8 s to 4.5 s and throughput to 0.6 q/s. SearXNG is the
+  bottleneck, not the Go API.
+- **BM25-only is fast enough for the feature set** (snapshot replay 2 ms, index
+  3 ms), but ranking quality is lower than the GPU path; the `X-Rerank-Engine`
+  header makes that visible.
+- **Research is LLM-bound**: 30 s for a 5-source mini report with Qwen4, including
+  4 browser steps. The search API is not the long pole.
+- **MCP approval is free** (1 ms) and the crawl itself dominates (412 ms for
+  example.com).
+
+### Caveats for this run
+
+- No GPU reranker was running; every search reported `X-Rerank-Engine: bm25` and
+  `X-Rerank-Reason: tei_disabled`. The GPU-vs-BM25 comparison path was exercised
+  with `debug_ranking` (admin), which returned an empty `gpu_top3` and a BM25
+  top-3 with `reason: tei_disabled`.
+- SearXNG upstream engines vary by minute; cold numbers are a snapshot, not a
+  service-level guarantee.
+- The host is a laptop-class Windows machine with Docker Desktop, not the 20-core
+  deployment host used elsewhere in this file.
+- Qwen4 and bge-m3 are remote HTTP services; their network time is included in
+  research/answer/semantic numbers.
+
+## Quality — BM25 vs Jina reranker-v2 — 2026-12-31
+
+Same candidates, two scorers. The endpoint is
+`http://47.121.133.38:8080` with `jina-reranker-v2`; it exposes both the TEI
+shape (`POST /rerank`, raw logits) and the Jina shape (`POST /v1/rerank`,
+`relevance_score`). `RERANK_PROVIDER=tei` points at the TEI shape and works
+without a proxy.
+
+### Method
+
+1. Run 10 fixed queries with BM25 (`RERANK_PROVIDER=none`), `max_results=10`,
+   `?nocache=1`. Store the 91 returned titles, snippets and BM25 scores.
+2. Send the same query + title/content passages to Jina `/rerank` in one
+   request per query (10 requests, 91 passages total). Jina latency is measured
+   separately.
+3. Compare ranks and scores. Raw scores are not comparable (BM25 is 0-1
+   after the floor squash; Jina returns logits), so the tables use rank
+   statistics and min-max-normalised Pearson.
+4. Then run the same 10 queries through tavilyd with `RERANK_PROVIDER=tei` and
+   admin `debug_ranking=true`. That path re-scores the **same captured
+   passages** with Jina and BM25 and returns each top-3, so it measures the
+   actual pipeline rather than a replay of snippets.
+
+### Direct comparison (BM25 top-10 snippets vs Jina)
+
+| metric | value |
+|---|---:|
+| queries / passages | 10 / **91** |
+| top-1 agreement | **1/10** (10%) |
+| top-3 overlap | **1.3 / 3** (43%) |
+| top-5 overlap | **3.2 / 5** (64%) |
+| mean rank displacement, all docs | **2.455 positions** |
+| Spearman rank correlation | **0.232** |
+| Pearson, min-max normalised | **0.321** |
+| nDCG@5 of BM25 order vs Jina ideal | **0.755** |
+| Jina `/rerank` p50 | **1198 ms** |
+| Jina `/rerank` p95 | **4257 ms** |
+
+Per-query top-3 overlap ranges from 0 to 3; the two worst cases were
+`docker compose healthcheck` (0) and `kubernetes readiness probe` (0). The
+best cases were `python asyncio event loop` and `sqlite wal mode` (3 each).
+`nDCG@5=0.755` means BM25 keeps about 75% of the ideal DCG that the Jina
+ordering would produce, with the remaining 25% lost mostly in positions 1-3.
+
+### Composite quality score (0-10)
+
+A single closeness number, with the weights written down so it can be argued
+with. Jina is the 10/10 reference; BM25 is scored on the same candidates.
+
+| signal | weight | BM25 | weighted |
+|---|---:|---:|---:|
+| top-1 agreement | 10% | 1.0/10 | 0.10 |
+| top-3 overlap | 20% | 4.3/10 | 0.87 |
+| top-5 overlap | 30% | 6.4/10 | 1.92 |
+| nDCG@5 | 40% | 7.6/10 | 3.02 |
+| **composite** | **100%** |  | **5.9/10 ≈ 6/10** |
+
+So the short answer to "BM25 kitna close hai?" is **6/10**: the top-5 tail is
+reasonably close, the top-1 is not. The weights emphasise nDCG and top-5
+stability because that is what most callers see; weighting top-1 higher would
+push the score toward 2/10. This is **relative closeness to Jina**, not an
+absolute relevance grade, and a different reranker would move it.
+
+### End-to-end `debug_ranking` (same captured passages)
+
+| metric | value |
+|---|---:|
+| HTTP / engine | **10/10 200**, `X-Rerank-Engine: tei`, `X-Rerank-Degraded: false` |
+| top-1 agreement | **2/10** |
+| top-3 overlap | **1.7 / 3** (57%) |
+| mean rank displacement, common top-3 docs | **1.09 positions** |
+| search p50 with debug pass | **6520 ms** |
+| search p95 with debug pass | **10700 ms** |
+| normal TEI search, representative | **5374 ms** total, `rerank=1797 ms` |
+| BM25-only search, same host | **2811 ms** p50 |
+
+The debug pass adds an extra Jina call; the normal TEI search is lower. The
+reranker stage itself is roughly **1.8 s** per search on this remote endpoint.
+
+### What it means
+
+- The two rankings are **not close**: top-1 agrees only 1-2 times out of 10,
+  and top-3 overlap is about half. A BM25-only deployment is a different
+  product from a cross-encoder deployment, not a slightly cheaper one.
+- Top-5 overlap is 64%, so most of the tail is stable; the disagreement is
+  concentrated at the top, which is exactly where quality matters.
+- The reranker is a **reorderer, not a filter**: it never adds candidates, so
+  recall is decided by discovery and extraction before this stage.
+- The page score is the **best chunk**, not an average; chunking and
+  `basic`/`advanced` preselection can change the top list even with the same
+  reranker.
+- Spearman 0.23 does **not** mean Jina is better. It means the orderings are
+  different; judging which is better needs relevance labels or an LLM judge.
+  The nDCG number only measures how much of Jina's ordering BM25 preserves.
+- Raw score deltas are not a quality metric: Jina's logits can be negative and
+  BM25 is floored/squashed. Use rank correlation, overlap and judged nDCG.
+
+### Integration caveats
+
+- Jina's endpoint has no `/health` (it answers `405`), which is why tavilyd
+  reports `reranker: degraded` in `/health` even though `/rerank` works and the
+  response says `X-Rerank-Engine: tei`. A health path for this provider is a
+  follow-up; the scoring path itself is unaffected.
+- Snippets were used for the direct pass, not full page bodies; the end-to-end
+  `debug_ranking` uses the extracted passages tavilyd actually scores, which is
+  the more faithful number.
+- This host is the same laptop-class machine as the section above; absolute
+  latency is not comparable to the 20-core deployment host.
+
 ## Exa facade latency
 
 Three distinct cold queries, `type=auto`, `numResults=3`, `contents.highlights`:

@@ -106,6 +106,41 @@ in the codebase and only runs when asked; debug requests bypass the search cache
 in both directions so a comparison can neither be served stale nor leak into a
 normal response.
 
+### What a reranker changes (and does not)
+
+- **It reorders; it does not discover.** The cross-encoder only sees the
+  candidates the pipeline already captured. It cannot recover a page that
+  discovery never found, and it cannot make a thin snippet into a full page.
+  Recall is decided before ranking; precision at the top is what the reranker
+  buys.
+- **BM25 is not a cheap reranker.** On the same 91 candidates, BM25 and Jina
+  reranker-v2 agreed on top-1 only 1/10 times, top-3 overlapped 1.3/3, and
+  Spearman was 0.23. Top-5 still overlapped 3.2/5 and BM25 preserved nDCG@5
+  0.755 - the tail is similar, the head is not. A weighted closeness score is
+  **5.9/10, rounded 6/10**. See [BENCHMARKS.md](../BENCHMARKS.md).
+- **The page score is the best chunk, not an average.** Chunking, overlap and
+  the `basic` (1 chunk) / `advanced` (3 chunks) preselection therefore change
+  the order. Sending more chunks can help a long page, but it also raises
+  latency and can let one strong passage outrank a better overall document.
+- **Score scales are not comparable.** Jina returns raw logits (here roughly
+  -3.6 to +3.2); BM25 is squashed/floored to 0-1. Do not compare raw scores
+  across backends, do not reuse a threshold tuned on one model, and do not
+  treat a Jina score of 2.5 as "twice as relevant" as 1.25. Use ranks,
+  overlap and judged nDCG.
+- **Latency is a real budget item.** The remote Jina endpoint added ~1.8 s per
+  search in the measured run; a local TEI GPU is faster but still a network
+  round trip. `fast`/`ultra-fast` deliberately stay lexical, and `deadline`
+  falls back when less than 500 ms remains.
+- **Fallback is visible, not silent.** A failed reranker returns BM25 results
+  with `X-Rerank-Engine: bm25`, `X-Rerank-Degraded: true` and a reason
+  (`tei_unavailable`, `tei_disabled`, `deadline`, `fast_depth`). A caller can
+  choose to trust the response less; the server never pretends the GPU ranked
+  it.
+- **"Which is better?" needs labels.** Rank correlation only says the two
+  orderings differ. It does not say BM25 is worse, or that Jina is right. Use a
+  judged set (or an LLM judge with a committed prompt) before changing the
+  default or cutting the reranker to save cost.
+
 ## Budgets and failure modes
 
 | control | behavior |
