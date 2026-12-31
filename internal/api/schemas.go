@@ -154,6 +154,11 @@ type SearchRequest struct {
 	// IndexOnly answers from the local mini-index (POST /index) instead of
 	// discovery. It never falls back: an empty corpus is an empty 200.
 	IndexOnly bool `json:"index_only"`
+	// DebugRanking asks for ranking_compare in the response: the same candidate
+	// passages scored by the GPU cross-encoder and by BM25. It costs one extra
+	// GPU pass, never changes the returned order, and is only accepted with the
+	// administrative credential (ADMIN_KEY).
+	DebugRanking bool `json:"debug_ranking"`
 }
 
 // ValidatedSearch is the normalized, validated request used by the pipeline.
@@ -187,6 +192,7 @@ type ValidatedSearch struct {
 	Stream                   bool
 	SnapshotID               string
 	IndexOnly                bool
+	DebugRanking             bool
 }
 
 // Validate enforces Tavily's documented limits.
@@ -224,6 +230,14 @@ func (r *SearchRequest) Validate() (*ValidatedSearch, error) {
 	}
 	if r.IndexOnly && r.SnapshotID != "" {
 		return nil, fmt.Errorf("index_only is not supported with snapshot_id; pick one source")
+	}
+	// debug_ranking re-scores the pipeline's own candidate set, which a snapshot
+	// replay does not have and the local index never ranks.
+	if r.DebugRanking && r.SnapshotID != "" {
+		return nil, fmt.Errorf("debug_ranking is not supported with snapshot_id; a replay has no candidates to re-score")
+	}
+	if r.DebugRanking && r.IndexOnly {
+		return nil, fmt.Errorf("debug_ranking is not supported with index_only; the local index does not rerank")
 	}
 	maxResults := 10
 	if r.MaxResults != nil {
@@ -316,7 +330,7 @@ func (r *SearchRequest) Validate() (*ValidatedSearch, error) {
 		Country: country, Language: language, FilterByLanguage: r.FilterByLanguage,
 		AutoParameters: r.AutoParameters, ExactMatch: r.ExactMatch, IncludeUsage: r.IncludeUsage,
 		SafeSearch: r.SafeSearch, Stream: r.Stream, SnapshotID: r.SnapshotID,
-		IndexOnly: r.IndexOnly,
+		IndexOnly: r.IndexOnly, DebugRanking: r.DebugRanking,
 	}, nil
 }
 
@@ -501,6 +515,35 @@ type SearchResponse struct {
 	ResponseTime   float64            `json:"response_time"`
 	RequestID      string             `json:"request_id"`
 	SnapshotID     string             `json:"snapshot_id,omitempty"`
+	// RankingCompare is present only when the caller asked for debug_ranking
+	// with the administrative credential. It is diagnostic: it never changes
+	// Results, and it is absent from every other response.
+	RankingCompare *RankingCompare `json:"ranking_compare,omitempty"`
+	// SnapshotUID names the exact capture this response served or created:
+	// snap_<YYYYMMDD>T<hhmmss>_<16 hex>. Absent when nothing was captured - a plain
+	// cache hit, ?nocache=1, a partial payload, a streamed search - and absent on a
+	// replay of a capture made before UIDs existed. It is what an external audit
+	// trail cites; GET /snapshots/{uid} answers what it refers to.
+	SnapshotUID string `json:"snapshot_uid,omitempty"`
+}
+
+// RankingCompare is the opt-in ranking comparison: the same captured candidate
+// passages scored by the GPU cross-encoder and by BM25, each reduced to its top
+// three documents. It answers "is the GPU ordering actually better?" without
+// changing what the caller receives.
+type RankingCompare struct {
+	GPUTop3  []RankingCandidate `json:"gpu_top3"`
+	BM25Top3 []RankingCandidate `json:"bm25_top3"`
+	// Overlap is how many URLs the two top-three lists share.
+	Overlap int `json:"overlap"`
+	// Reason explains why the GPU leg is missing. Absent when it ran.
+	Reason string `json:"reason,omitempty"`
+}
+
+// RankingCandidate is one URL and the score a backend gave its best passage.
+type RankingCandidate struct {
+	URL   string  `json:"url"`
+	Score float64 `json:"score"`
 }
 
 // SearchDiagnostics is the per-request discovery/extraction funnel.

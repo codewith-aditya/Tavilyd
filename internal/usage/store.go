@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -16,6 +17,35 @@ import (
 // Store is a thin Redis wrapper.
 type Store struct {
 	rdb *redis.Client
+	// mu guards downUntil. Usage counters are best-effort metadata, so a write
+	// that failed once is not retried on every following request: without this,
+	// a deployment with no Redis at all (docker-compose.minimal.yml) pays a dial
+	// timeout on the hot path for every request and logs one error per attempt.
+	mu        sync.Mutex
+	downUntil time.Time
+}
+
+// usageRetryInterval is how long a failed write suppresses further writes before
+// one request is allowed to probe Redis again.
+const usageRetryInterval = 30 * time.Second
+
+// writable reports whether a write should be attempted now.
+func (s *Store) writable() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return !time.Now().Before(s.downUntil)
+}
+
+// noteFailure starts the cooldown when a write fails and otherwise returns err
+// unchanged, so callers keep the original error for their own logging.
+func (s *Store) noteFailure(err error) error {
+	if err == nil {
+		return nil
+	}
+	s.mu.Lock()
+	s.downUntil = time.Now().Add(usageRetryInterval)
+	s.mu.Unlock()
+	return err
 }
 
 // New builds the store (lazy connection).
@@ -128,9 +158,10 @@ func QuotaAllows(used, limit, cost int64) bool {
 	return used+cost <= limit
 }
 
-// Record atomically increments any non-zero counters for a key.
+// Record atomically increments any non-zero counters for a key. A write that
+// follows a failed one is skipped until the cooldown expires.
 func (s *Store) Record(ctx context.Context, apiKey string, d Delta) error {
-	if s == nil {
+	if s == nil || !s.writable() {
 		return nil
 	}
 	c, cancel := context.WithTimeout(ctx, 900*time.Millisecond)
@@ -156,7 +187,7 @@ func (s *Store) Record(ctx context.Context, apiKey string, d Delta) error {
 		}
 	}
 	_, err := pipe.Exec(c)
-	return err
+	return s.noteFailure(err)
 }
 
 // Snapshot reads the lifetime counters for a key.

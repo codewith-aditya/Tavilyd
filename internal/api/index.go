@@ -275,6 +275,9 @@ func (s *Server) serveIndexOnly(w http.ResponseWriter, r *http.Request, v *Valid
 		}
 	}
 	w.Header().Set(searchSourceHeader, source)
+	// The local index ranks with its own scoring, never with the cross-encoder, so
+	// the rerank provenance is "none" rather than a guess at the GPU's opinion.
+	setRerankHeaders(w, nil)
 
 	credits := 1
 	if v.SearchDepth == "advanced" {

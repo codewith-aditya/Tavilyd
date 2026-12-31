@@ -63,6 +63,24 @@ flowchart TB
 | `proxyrelay` | `Dockerfile.relay` | authenticated CONNECT relay for Chrome | no |
 | `reranker` | `reranker-gpu/Dockerfile` (torch 2.1.2+cu121) | `bge-reranker-v2-m3`, TEI-compatible `/rerank` | no |
 
+### Minimal profile
+
+`docker-compose.minimal.yml` is the same API image with only `api` + `searxng`.
+It exists for onboarding and small VMs, not as a second architecture:
+
+- `RERANK_PROVIDER=none` builds no TEI client, so checks never dial a missing
+  reranker; ranking is in-process BM25.
+- There is no Redis, so the cache is the per-process LRU, usage writes are
+  best-effort with a 30 s cooldown, and `/health` reports `down` even though
+  `/livez` and `/search` work.
+- There is no Chromium, proxy relay or semantic layer; JavaScript-only pages are
+  fetched as plain HTTP.
+- One replica only: the rate limiter and cache are per process.
+
+The full stack remains the deployment view above. The two-container guide,
+including the SearXNG JSON-format requirement that otherwise turns a `403` into
+the API's `502`, is [docs/minimal.md](docs/minimal.md).
+
 ## Architecture deep dives
 
 | document | focus |
@@ -346,6 +364,9 @@ duplicates are collapsed in-process with `singleflight` before the handler runs.
 - Prometheus: HTTP, per-stage duration, cache, extraction outcomes, rerank,
   dependency health, engine suspensions, proxy outcomes.
 - `X-Timing: cache=…;search=…;tier1=…;tier2=…;rerank=…;total=…` on responses.
+- `X-Rerank-Engine` / `X-Rerank-Degraded` / `X-Rerank-Reason` name the scorer that
+  ranked the request, so a BM25 fallback is visible to the caller and not only in
+  the log.
 - Optional OTLP tracing (`OTEL_ENABLED`), pprof on an internal-only port.
 - `/health` separates **core** (redis, searxng, reranker, browser) from
   **optional** (llm, proxy, engines). Optional failures appear under

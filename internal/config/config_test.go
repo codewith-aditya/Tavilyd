@@ -231,6 +231,17 @@ func TestSemanticSettings(t *testing.T) {
 	if cfg.SemanticEnabled {
 		t.Fatal("SEMANTIC_ENABLED override ignored")
 	}
+	// on|off are the feature-toggle spellings docker-compose.minimal.yml uses;
+	// true|false keep working, and a typo is still refused (see the invalid table).
+	for value, want := range map[string]bool{"off": false, "on": true, "false": false, "true": true} {
+		c, cerr := LoadFrom(envMap(map[string]string{"SEMANTIC_ENABLED": value}))
+		if cerr != nil {
+			t.Fatalf("SEMANTIC_ENABLED=%s: %v", value, cerr)
+		}
+		if c.SemanticEnabled != want {
+			t.Fatalf("SEMANTIC_ENABLED=%s parsed as %v, want %v", value, c.SemanticEnabled, want)
+		}
+	}
 	if cfg.EmbeddingsURL != "https://embeddings.internal" || cfg.EmbeddingsModel != "bge-m3" {
 		t.Fatalf("embeddings override = %q / %q", cfg.EmbeddingsURL, cfg.EmbeddingsModel)
 	}

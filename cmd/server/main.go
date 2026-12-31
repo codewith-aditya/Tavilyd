@@ -199,8 +199,7 @@ func run() error {
 	// bigger than a page of text.
 	capturer, closeCapturer := buildScreenshotCapturer(rootCtx, cfg, guard, log)
 	defer closeCapturer()
-	tei := rerank.NewTEIClient(cfg, internalClient(cfg.TEITimeout, cfg.TEIParallelism*2))
-	scorer := rerank.NewScorer(tei, log, metrics)
+	scorer := buildScorer(cfg, log, metrics)
 	chunker := rerank.NewChunker(rerank.ChunkerConfig{
 		Tokens: cfg.ChunkTokens, Overlap: cfg.ChunkOverlap, MaxPerPage: cfg.MaxChunksPerPage,
 		CharsPerToken: cfg.CharsPerToken, Margin: cfg.TokenSafetyMargin,
@@ -591,6 +590,23 @@ func buildProxyEngine(cfg *config.Config, log *slog.Logger, m *observability.Met
 	eng := proxy.NewEngine(cfg.ProxyMode, cfg.ProxyPolicy, pool, rules, cfg.ProxyHostMemoryTTL, m)
 	eng.SetMaxConns(cfg.ProxyMaxConnsPerProxy)
 	return eng, pool, nil
+}
+
+// buildScorer wires the ranking backend.
+//
+// RERANK_PROVIDER=none builds no TEI client at all: the BM25-only profile (see
+// docker-compose.minimal.yml) has no reranker sidecar, and a non-nil client would
+// make every rerank pay a failed round-trip to a host that does not exist before
+// the fallback ran. "tei" keeps the cross-encoder primary with the same fallback.
+func buildScorer(cfg *config.Config, log *slog.Logger, metrics *observability.Metrics) *rerank.Scorer {
+	if cfg.RerankProvider == "none" {
+		log.Info("ranking is BM25 only: no cross-encoder is dialled",
+			"provider", cfg.RerankProvider, "note", "set RERANK_PROVIDER=tei and TEI_URL to rerank")
+		return rerank.NewScorer(nil, log, metrics)
+	}
+	log.Info("ranking uses the cross-encoder with a BM25 fallback",
+		"provider", cfg.RerankProvider, "tei_url", cfg.TEIURL, "model", cfg.TEIModel)
+	return rerank.NewScorer(rerank.NewTEIClient(cfg, internalClient(cfg.TEITimeout, cfg.TEIParallelism*2)), log, metrics)
 }
 
 // buildVectorStore picks the semantic index backend. Memory is the default and

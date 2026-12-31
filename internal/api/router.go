@@ -23,6 +23,10 @@ func (s *Server) Router() http.Handler {
 	mux.Handle("POST /crawl", s.keyConcurrency(http.HandlerFunc(s.HandleCrawl)))
 	mux.HandleFunc("POST /research", s.HandleResearchCreate)
 	mux.HandleFunc("GET /research/{request_id}", s.HandleResearchGet)
+	// A snapshot UID names one captured search; this reads its provenance. Mounted
+	// unconditionally like the research read: without a cache it answers 404, which
+	// is true - nothing was ever captured - and it tells a scanner nothing extra.
+	mux.HandleFunc("GET /snapshots/{uid}", s.HandleSnapshotGet)
 
 	// Local mini-index. Reads are mounted whenever the index exists; the two
 	// writing routes need ADMIN_KEY, so without it they are absent rather than

@@ -54,6 +54,10 @@ type streamDoneEvent struct {
 	Timing   string         `json:"timing"`
 	Cached   bool           `json:"cached"`
 	Credits  int            `json:"credits"`
+	// Rerank mirrors the X-Rerank-* headers of a JSON response. A stream cannot
+	// carry them: its status line is written before the ranking runs, so the same
+	// provenance is reported in the final event instead.
+	Rerank *rankingInfo `json:"rerank,omitempty"`
 }
 
 type streamErrorEvent struct {
@@ -69,6 +73,7 @@ func (s *Server) streamSearch(
 	ctx context.Context,
 	cacheKey string,
 	nocache bool,
+	billable bool,
 ) {
 	rc := http.NewResponseController(w)
 	start := time.Now()
@@ -115,8 +120,12 @@ func (s *Server) streamSearch(
 				}
 				resp := s.streamResponse(r, v, &payload, start, credits)
 				s.finishTimings(timings)
-				s.recordSearchUsage(r, v, &payload, credits)
-				send("done", streamDoneEvent{Response: resp, Timing: timings.Header(), Cached: true, Credits: credits})
+				if billable {
+					s.recordSearchUsage(r, v, &payload, credits)
+				}
+				send("done", streamDoneEvent{
+					Response: resp, Timing: timings.Header(), Cached: true, Credits: credits, Rerank: payload.Rerank,
+				})
 				return
 			}
 		}
@@ -168,8 +177,12 @@ func (s *Server) streamSearch(
 
 	resp := s.streamResponse(r, v, final, start, credits)
 	s.finishTimings(timings)
-	s.recordSearchUsage(r, v, final, credits)
-	done := streamDoneEvent{Response: resp, Timing: timings.Header(), Cached: false, Credits: credits}
+	if billable {
+		s.recordSearchUsage(r, v, final, credits)
+	}
+	done := streamDoneEvent{
+		Response: resp, Timing: timings.Header(), Cached: false, Credits: credits, Rerank: final.Rerank,
+	}
 	send("done", done)
 }
 
@@ -222,6 +235,11 @@ func (s *Server) streamResponse(
 	}
 	if r.URL.Query().Get("diagnostics") == "1" {
 		resp.Diagnostics = payload.Diagnostics
+	}
+	// debug_ranking is reported by the same response object a JSON call would
+	// return, so both transports describe the comparison identically.
+	if v.DebugRanking {
+		resp.RankingCompare = payload.RankingCompare
 	}
 	if v.IncludeUsage {
 		resp.Usage = &Usage{Credits: credits}

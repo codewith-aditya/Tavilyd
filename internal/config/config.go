@@ -131,6 +131,13 @@ type Config struct {
 	ScreenshotMaxBytes int64
 
 	// Reranking
+	//
+	// RerankProvider selects the ranking backend. "tei" (the default) uses the
+	// cross-encoder at TEIURL and degrades to BM25 when it is unreachable; "none"
+	// is the BM25-only profile: no TEI client is built at all, so a deployment
+	// without the reranker sidecar (docker-compose.minimal.yml) never pays for a
+	// dial to a host that does not exist before falling back.
+	RerankProvider string
 	TEIURL         string
 	TEITimeout     time.Duration
 	TEIMaxBatch    int
@@ -405,6 +412,7 @@ func LoadFrom(getenv func(string) string) (*Config, error) {
 		ScreenshotTimeout:  p.dur("SCREENSHOT_TIMEOUT", 20*time.Second),
 		ScreenshotMaxBytes: p.bytes("SCREENSHOT_MAX_BYTES", 8<<20),
 
+		RerankProvider:    strings.ToLower(p.str("RERANK_PROVIDER", "tei")),
 		TEIURL:            p.str("TEI_URL", "http://reranker:80"),
 		TEITimeout:        p.dur("TEI_TIMEOUT", 1500*time.Millisecond),
 		TEIMaxBatch:       p.int("TEI_MAX_BATCH", 32),
@@ -488,7 +496,7 @@ func LoadFrom(getenv func(string) string) (*Config, error) {
 		ResearchMaxTokensMini:    p.int("RESEARCH_MAX_TOKENS_MINI", 40000),
 		ResearchMaxTokensPro:     p.int("RESEARCH_MAX_TOKENS_PRO", 120000),
 
-		SemanticEnabled:  p.boolean("SEMANTIC_ENABLED", true),
+		SemanticEnabled:  p.onoff("SEMANTIC_ENABLED", true),
 		EmbeddingsURL:    p.str("EMBEDDINGS_URL", ""),
 		EmbeddingsModel:  p.str("EMBEDDINGS_MODEL", "text-embedding-3-small"),
 		EmbeddingsAPIKey: p.str("EMBEDDINGS_API_KEY", ""),
@@ -659,6 +667,15 @@ func (c *Config) validate(p *parser) {
 	}
 	if c.PDFMaxBytes < 1<<20 || c.PDFMaxBytes > 100<<20 {
 		p.fail("PDF_MAX_BYTES must be within [1MiB,100MiB]")
+	}
+	// An unknown provider name is a typo, and the startup error names it instead
+	// of the server silently ranking with the wrong backend. TEI_URL is checked
+	// even with RERANK_PROVIDER=none because it still has to be a parseable URL
+	// if the operator later switches back to "tei".
+	switch c.RerankProvider {
+	case "tei", "none":
+	default:
+		p.fail("RERANK_PROVIDER must be one of: tei, none")
 	}
 	if u, err := url.Parse(c.TEIURL); err != nil || u.Host == "" {
 		p.fail("TEI_URL must be an absolute URL")
@@ -904,7 +921,7 @@ func (c *Config) Redacted() map[string]any {
 	}
 	return map[string]any{
 		"addr": c.Addr, "request_deadline": c.RequestDeadline.String(),
-		"api_keys": keys, "searxng": c.SearxURL, "tei": c.TEIURL,
+		"api_keys": keys, "searxng": c.SearxURL, "tei": c.TEIURL, "rerank_provider": c.RerankProvider,
 		"browser": c.BrowserURL, "redis": strings.SplitN(c.RedisURL, "@", 2)[len(strings.SplitN(c.RedisURL, "@", 2))-1],
 		"fetch_concurrency": c.FetchConcurrency, "browser_max_tabs": c.BrowserMaxTabs,
 		"extract_llm": c.ExtractLLM, "extract_llm_timeout": c.ExtractLLMTimeout.String(),

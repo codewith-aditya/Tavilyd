@@ -43,8 +43,10 @@ docker compose -f docker-compose.yml -f docker-compose.cpu-reranker.yml up -d
 
 Nothing in `/search`, `/extract`, auth, cache or MCP. The Go client still calls
 `TEI_URL`, but the server is CPU. If a batch exceeds the CPU budget, the scorer
-falls back to BM25 and logs the failure; `X-Timing` shows `rerank` lower and
-`/health` may show `reranker` degraded.
+falls back to BM25, logs the failure and answers with `X-Rerank-Engine: bm25` +
+`X-Rerank-Reason: tei_unavailable`; `X-Timing` shows `rerank` lower and `/health`
+may show `reranker` degraded. Run a search with `debug_ranking: true` (admin
+credential) after deploying to see both top-3 lists on the same candidates.
 
 Measured on a 20-core host: **0.6–1.0 s per 350-token chunk**, which is too slow
 for five pages inside the 6 s request budget. Expect frequent BM25 fallback in

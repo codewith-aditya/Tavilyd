@@ -109,6 +109,11 @@ type Server struct {
 	// guard is the same SSRF guard the extractor and the capturer dial with. It is
 	// consulted only to refuse a private address literal before a render is wasted.
 	guard *security.Guard
+	// snapshots mints and reads the UID/metadata record of every captured search
+	// snapshot. Built once so its per-key index lock is shared by all captures; nil
+	// when there is no cache or SNAPSHOT_TTL disables capture, in which case searches
+	// simply answer without a snapshot_uid.
+	snapshots *snapshotStore
 }
 
 // Deps is the constructor input for Server.
@@ -174,6 +179,11 @@ func NewServer(d Deps) *Server {
 	if srv.fetcher == nil && d.Extractor != nil {
 		srv.fetcher = d.Extractor
 	}
+	// One store per process, so the lock serialising a day's capture index actually
+	// excludes the other captures that touch it.
+	if d.Cache != nil && d.Config != nil && d.Config.SnapshotTTL > 0 {
+		srv.snapshots = newSnapshotStore(d.Cache, d.Config.SnapshotTTL)
+	}
 	if d.LLM != nil && d.Config != nil {
 		srv.llmProbe = newLLMHealth(d.LLM.Probe, d.Config.LLMHealthTimeout, 30*time.Second)
 		srv.llmProbe.Start(context.Background())
@@ -216,6 +226,15 @@ type searchPayload struct {
 	Images      []any              `json:"images,omitempty"`
 	Diagnostics *SearchDiagnostics `json:"diagnostics,omitempty"`
 	Partial     bool               `json:"partial"`
+	// Rerank records how this payload's scores were produced. It is stored with
+	// the payload so a cache hit or snapshot replay reports the provenance of the
+	// ranking it serves, and it is never written into a response body: the
+	// handlers translate it into X-Rerank-* headers.
+	Rerank *rankingInfo `json:"rerank,omitempty"`
+	// RankingCompare carries the opt-in debug_ranking comparison. Debug requests
+	// bypass the cache entirely, so this field can never appear in a payload that
+	// a normal request reads.
+	RankingCompare *RankingCompare `json:"ranking_compare,omitempty"`
 }
 
 // SearchStage is one progress checkpoint of a streaming search. The payload is
@@ -298,13 +317,24 @@ func (s *Server) HandleSearch(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	if err := s.authenticate(r, req.APIKey); err != nil {
+	// debug_ranking costs a second GPU pass and is an operator tool, so it is
+	// gated on the administrative credential. ADMIN_KEY is rejected on /search in
+	// every other case (that is the documented separation between a customer key
+	// and an admin key); this one exception is scoped to a flag that can only add
+	// diagnostics, never a different result.
+	adminDebug := req.DebugRanking && s.adminAuthorized(r)
+	if err := s.authenticate(r, req.APIKey); err != nil && !adminDebug {
 		s.fail(w, r, err)
 		return
 	}
 	v, err := req.Validate()
 	if err != nil {
 		s.fail(w, r, Errorf(http.StatusBadRequest, "%s", err.Error()))
+		return
+	}
+	if v.DebugRanking && !adminDebug {
+		s.fail(w, r, Errorf(http.StatusForbidden,
+			"debug_ranking requires the administrative credential (ADMIN_KEY)"))
 		return
 	}
 	if s.blockPII(w, r, v.Query, "Query") {
@@ -314,7 +344,10 @@ func (s *Server) HandleSearch(w http.ResponseWriter, r *http.Request) {
 	if v.SearchDepth == "advanced" {
 		quotaCost = 2
 	}
-	if !s.enforceQuota(r.Context(), w, r, quotaCost) {
+	// An operator debugging a ranking is not a customer request: there is no
+	// customer key to charge, and billing it to "anonymous" would corrupt the
+	// usage export.
+	if !adminDebug && !s.enforceQuota(r.Context(), w, r, quotaCost) {
 		return
 	}
 
@@ -335,14 +368,17 @@ func (s *Server) HandleSearch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// ?nocache=1 (authenticated) bypasses both the search cache and the page
-	// cache; used to diagnose why a candidate disappeared.
-	nocache := r.URL.Query().Get("nocache") == "1"
+	// cache; used to diagnose why a candidate disappeared. debug_ranking takes the
+	// same path for a different reason: a cached payload was produced before this
+	// request, so it has no comparison to return, and its own candidate set is
+	// gone by the time it is read.
+	nocache := r.URL.Query().Get("nocache") == "1" || v.DebugRanking
 	if nocache {
 		ctx = extract.WithNoCache(ctx)
 	}
 
 	if v.Stream {
-		s.streamSearch(w, r, v, ctx, key, nocache)
+		s.streamSearch(w, r, v, ctx, key, nocache, !adminDebug)
 		return
 	}
 
@@ -398,19 +434,29 @@ func (s *Server) HandleSearch(w http.ResponseWriter, r *http.Request) {
 	if fromCache {
 		timings.Add(observability.StageCache, time.Since(start))
 	}
-	// Capture the payload under today's date so an eval can replay exactly this.
-	// Snapshots are written from live searches only, never from another replay.
-	if v.SnapshotID == "" && !nocache && !fromCache && !payload.Partial && len(raw) > 0 {
-		today := time.Now().UTC().Format("20060102")
-		s.cache.Set(ctx, snapshotSearchKey(v, s.cfg.CacheVersion, today), raw, s.cfg.SnapshotTTL)
+	// Capture the payload under today's date so an eval can replay exactly this, and
+	// name the capture. Snapshots are written from live searches only, never from
+	// another replay; a cache hit, ?nocache=1 and a partial payload mint no UID
+	// because no new capture exists behind them. A replay names the capture it just
+	// served, which is the newest one for that date and parameter set.
+	var snapshotUID string
+	switch {
+	case v.SnapshotID != "":
+		snapshotUID = s.latestSnapshotUID(ctx, v, v.SnapshotID)
+	case v.SnapshotID == "" && !nocache && !fromCache && !payload.Partial:
+		snapshotUID = s.captureSnapshot(ctx, v, raw, &payload)
 	}
 	s.finishTimings(timings)
 	if payload.Results == nil {
 		payload.Results = []SearchResult{}
 	}
 	w.Header().Set("X-Timing", timings.Header())
+	setRerankHeaders(w, payload.Rerank)
 	if v.SnapshotID != "" {
 		w.Header().Set("X-Snapshot", v.SnapshotID)
+	}
+	if snapshotUID != "" {
+		w.Header().Set("X-Snapshot-UID", snapshotUID)
 	}
 	if payload.Partial {
 		w.Header().Set("X-Partial-Results", "true")
@@ -422,10 +468,16 @@ func (s *Server) HandleSearch(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Get("diagnostics") != "1" {
 		payload.Diagnostics = nil
 	}
+	// defense in depth: a payload is only allowed to carry the comparison into a
+	// response whose caller asked for it.
+	if !v.DebugRanking {
+		payload.RankingCompare = nil
+	}
 	resp := SearchResponse{
 		Query: payload.Query, Answer: nil, Images: images, Results: payload.Results,
 		ResponseTime: seconds(start), RequestID: RequestID(r.Context()), Diagnostics: payload.Diagnostics,
-		SnapshotID: v.SnapshotID,
+		SnapshotID: v.SnapshotID, SnapshotUID: snapshotUID,
+		RankingCompare: payload.RankingCompare,
 	}
 	if payload.Answer != "" {
 		answer := payload.Answer
@@ -442,9 +494,11 @@ func (s *Server) HandleSearch(w http.ResponseWriter, r *http.Request) {
 	for _, res := range resp.Results {
 		outChars += len(res.Content)
 	}
-	s.recordUsage(r.Context(), usage.Delta{
-		Credits: int64(credits), TokensIn: approxTokens(v.Query), TokensOut: int64((outChars + 3) / 4),
-	})
+	if !adminDebug {
+		s.recordUsage(r.Context(), usage.Delta{
+			Credits: int64(credits), TokensIn: approxTokens(v.Query), TokensOut: int64((outChars + 3) / 4),
+		})
+	}
 	if v.IncludeUsage {
 		resp.Usage = &Usage{Credits: credits}
 	}
@@ -610,8 +664,23 @@ func (s *Server) runSearch(ctx context.Context, v *ValidatedSearch, t *observabi
 			fn(SearchStage{Name: name, Payload: p})
 		}
 	}
+	// capture is request-scoped: only debug_ranking fills it, and the comparison
+	// is computed from this request's own passages.
+	var capture *rankCapture
+	if v.DebugRanking {
+		capture = &rankCapture{}
+	}
+	// finish attaches the provenance this request's ranking produced and, when
+	// asked for, the opt-in GPU-vs-BM25 comparison. It never touches Results.
+	finish := func(p *searchPayload, meta rerank.Meta) *searchPayload {
+		p.Rerank = newRankingInfo(meta)
+		if v.DebugRanking {
+			p.RankingCompare = s.rankingComparison(ctx, v.Query, capture)
+		}
+		return p
+	}
 	if v.MaxResults == 0 {
-		return &searchPayload{Query: v.Query, Results: []SearchResult{}}, true, nil
+		return finish(&searchPayload{Query: v.Query, Results: []SearchResult{}}, rerank.Meta{Engine: rerank.EngineNone}), true, nil
 	}
 	wanted := v.MaxResults * 2
 	if wanted < v.MaxResults+4 {
@@ -678,7 +747,9 @@ func (s *Server) runSearch(ctx context.Context, v *ValidatedSearch, t *observabi
 			results = append(results, sr)
 		}
 		results = s.scanSearchResults(results)
-		payload := &searchPayload{Query: v.Query, Results: results}
+		// ultra-fast answers from discovery order: nothing was reranked, which is
+		// the requested behaviour rather than a degradation.
+		payload := finish(&searchPayload{Query: v.Query, Results: results}, rerank.Meta{Engine: rerank.EngineNone})
 		emit("results", payload)
 		return payload, true, nil
 	}
@@ -722,7 +793,11 @@ func (s *Server) runSearch(ctx context.Context, v *ValidatedSearch, t *observabi
 			fallback = append(fallback, SearchResult{Title: r.Title, URL: r.URL, Content: r.Content, Score: 0.1})
 		}
 		fallback = s.scanSearchResults(fallback)
-		payload := &searchPayload{Query: v.Query, Results: fallback, Partial: partial}
+		// No page survived: the response is discovery snippets with a constant
+		// score, so it is reported as unranked and degraded instead of pretending
+		// a scorer chose the order.
+		payload := finish(&searchPayload{Query: v.Query, Results: fallback, Partial: partial},
+			rerank.Meta{Engine: rerank.EngineNone, Degraded: true, Reason: reasonNoPages})
 		emit("results", payload)
 		return payload, false, nil
 	}
@@ -732,7 +807,7 @@ func (s *Server) runSearch(ctx context.Context, v *ValidatedSearch, t *observabi
 	case snippetScores = <-snippetCh:
 	case <-ctx.Done():
 	}
-	results := s.rank(ctx, v, docs, pubDates, t, snippetScores)
+	results, rerankMeta := s.rank(ctx, v, docs, pubDates, t, snippetScores, capture)
 	diag := &SearchDiagnostics{Candidates: len(cands), FetchedOK: extractStats.Good, SnippetOnly: extractStats.SnippetOnly,
 		Timeout: extractStats.Timeout, Failed: extractStats.Failed, TooShort: extractStats.TooShort}
 	preFloor := len(results)
@@ -766,7 +841,9 @@ func (s *Server) runSearch(ctx context.Context, v *ValidatedSearch, t *observabi
 		if len(unused) > 0 {
 			need := v.MaxResults - len(results)
 			if extraDocs := s.extractor.ExtractMany(ctx, unused, v.SearchDepth, need, t, v.IncludeImages); len(extraDocs) > 0 {
-				extra := s.rank(ctx, v, extraDocs, pubDates, t, snippetScores)
+				// The main ranking already reported its provenance; backfill only adds
+				// documents, it does not change which engine the response describes.
+				extra, _ := s.rank(ctx, v, extraDocs, pubDates, t, snippetScores, nil)
 				results = mergeResults(results, extra)
 				pre := len(results)
 				results = applyScoreFloor(results, s.cfg.MinResultScore, s.cfg.MinRelativeScore, s.cfg.SnippetMinRelativeScore)
@@ -786,7 +863,7 @@ func (s *Server) runSearch(ctx context.Context, v *ValidatedSearch, t *observabi
 	}
 	results = s.scanSearchResults(results)
 	diag.Final = len(results)
-	payload := &searchPayload{Query: v.Query, Results: results, Images: images, Diagnostics: diag, Partial: partial}
+	payload := finish(&searchPayload{Query: v.Query, Results: results, Images: images, Diagnostics: diag, Partial: partial}, rerankMeta)
 	emit("results", payload)
 	return payload, !partial, nil
 }
@@ -808,9 +885,14 @@ func truncateRunes(s string, n int) string {
 	return string(r[:n])
 }
 
-// rank chunks the documents, scores the chunks, and assembles the final top-N.
 // preScoreSnippets scores the discovery snippets in one batch. It is launched
 // before extraction so the cross-encoder call overlaps page fetching.
+//
+// It deliberately reports no provenance: it decides the order among snippet-only
+// results, which are then ranked against the page scores, so the engine named on
+// the response is the one that ranked the passages of the returned results. A
+// TEI failure here surfaces anyway, because the main pass uses the same backend
+// and the same circuit breaker.
 func (s *Server) preScoreSnippets(ctx context.Context, query string, cands []extract.Candidate, depth string) map[string]float64 {
 	out := make(map[string]float64, len(cands))
 	urls := make([]string, 0, len(cands))
@@ -840,7 +922,11 @@ func (s *Server) preScoreSnippets(ctx context.Context, query string, cands []ext
 	return out
 }
 
-func (s *Server) rank(ctx context.Context, v *ValidatedSearch, docs []extract.Document, pubDates map[string]string, t *observability.Timings, preSnippets map[string]float64) []SearchResult {
+// rank chunks the documents, scores the chunks, and assembles the final top-N.
+// It returns the ranked results plus the provenance of the scoring pass that
+// produced them. capture, when non-nil, records the passages that pass scored so
+// debug_ranking can re-score exactly the same set; normal requests pass nil.
+func (s *Server) rank(ctx context.Context, v *ValidatedSearch, docs []extract.Document, pubDates map[string]string, t *observability.Timings, preSnippets map[string]float64, capture *rankCapture) ([]SearchResult, rerank.Meta) {
 	var refs []chunkRef
 	for i, d := range docs {
 		if d.SnippetOnly {
@@ -860,7 +946,7 @@ func (s *Server) rank(ctx context.Context, v *ValidatedSearch, docs []extract.Do
 		}
 	}
 	if len(refs) == 0 {
-		return nil
+		return nil, rerank.Meta{Engine: rerank.EngineNone}
 	}
 
 	texts := make([]string, len(refs))
@@ -881,24 +967,38 @@ func (s *Server) rank(ctx context.Context, v *ValidatedSearch, docs []extract.Do
 		selectedTexts[i] = truncateRunes(refs[ci].text, scoringChars)
 	}
 
+	// Remember which passages this request scored, for the opt-in comparison.
+	for i, ci := range selected {
+		capture.add(docs[refs[ci].doc].URL, selectedTexts[i])
+	}
+
 	start := time.Now()
+	// meta is the provenance of the pass that decides the order, not of the
+	// lexical pre-filter above: an internal prefilter must not claim the ranking.
 	var picked []float64
-	if v.SearchDepth == "fast" {
-		picked = make([]float64, len(selected))
-		lex := s.scorer.Lexical(v.Query, selectedTexts)
-		copy(picked, lex)
-	} else if remaining(ctx) < 500*time.Millisecond {
+	var meta rerank.Meta
+	switch {
+	case v.SearchDepth == "fast":
+		lex := s.scorer.LexicalWithMeta(v.Query, selectedTexts)
+		picked = lex.Scores
+		meta = lex.Meta
+		meta.Reason = reasonFastDepth
+	case remaining(ctx) < 500*time.Millisecond:
 		picked = make([]float64, len(selected))
 		for i, ci := range selected {
 			picked[i] = lexical[ci]
 		}
-	} else {
-		var err error
-		picked, err = s.scorer.Rerank(ctx, v.Query, selectedTexts)
-		if err != nil {
+		meta = rerank.Meta{Engine: rerank.EngineBM25, Degraded: true, Reason: reasonDeadline}
+	default:
+		res, err := s.scorer.RerankWithMeta(ctx, v.Query, selectedTexts)
+		picked, meta = res.Scores, res.Meta
+		if err != nil || len(picked) != len(selected) {
 			picked = make([]float64, len(selected))
 			for i, ci := range selected {
 				picked[i] = lexical[ci]
+			}
+			if meta.Engine == "" || meta.Engine == rerank.EngineNone {
+				meta = rerank.Meta{Engine: rerank.EngineBM25, Degraded: true, Reason: rerank.ReasonTEIUnavailable}
 			}
 		}
 	}
@@ -971,6 +1071,8 @@ func (s *Server) rank(ctx context.Context, v *ValidatedSearch, docs []extract.Do
 			}
 		}
 		if len(missing) > 0 {
+			// Secondary pass: it scores the leftovers the pre-score missed and does
+			// not change the provenance already reported for the chunk ranking.
 			texts := make([]string, len(missing))
 			for k, idx := range missing {
 				texts[k] = strings.TrimSpace(snippetDocs[idx].Snippet)
@@ -1031,7 +1133,7 @@ func (s *Server) rank(ctx context.Context, v *ValidatedSearch, docs []extract.Do
 		}
 		out = append(out, sr)
 	}
-	return out
+	return out, meta
 }
 
 // resultID builds a short stable id for a result within one response.

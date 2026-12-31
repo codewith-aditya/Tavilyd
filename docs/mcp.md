@@ -24,6 +24,7 @@ apply unchanged.
 | `tavily-extract` | `POST /extract` | `urls` |
 | `tavily-map` | `POST /map` | `url` |
 | `tavily-crawl` | `POST /crawl` | `url` |
+| `tavily-crawl-confirm` | `POST /crawl` (approved request only) | `confirmation_token` |
 | `tavily-research` | `POST /research` | `input` |
 
 Search accepts the usual `search_depth`, `max_results`, `topic`, `time_range`,
@@ -33,6 +34,151 @@ Search accepts the usual `search_depth`, `max_results`, `topic`, `time_range`,
 `extract_prompt`; the response carries one object per URL and an
 `X-Extract-Mode: llm|deterministic` header. Research returns the API's
 `request_id`; poll `GET /research/{id}` for the result.
+
+`tavily-crawl` is gated by a human-approval step for large crawls; see
+[Human approval for large crawls](#human-approval-for-large-crawls). Small
+crawls behave exactly as before.
+
+## Human approval for large crawls
+
+A crawl is the only MCP tool that can spend an unbounded amount of work from one
+call, so `tavily-crawl` never starts a large one on its own. It answers with a
+structured `approval_required` document instead, and the request only runs when
+a second tool call, `tavily-crawl-confirm`, redeems the token from that document.
+
+### When approval is required
+
+The gate resolves two effective values before anything is sent to the API:
+
+- **effective limit** - the request's `limit`, or the API default (`50`) when the
+  tool call omits it.
+- **effective depth** - the request's `max_depth`, or the API default (`1`).
+
+Approval is required when `effective limit > TAVILYD_MCP_CRAWL_APPROVAL_LIMIT`
+(default `25`) **or** `effective depth > 2`. Everything else executes
+immediately. The defaults mirror `internal/api/crawl.go`, so a crawl that omits
+`limit` is judged on the 50 pages the API would actually fetch - which needs
+approval under the default threshold.
+
+Set the limit to `0` to require approval for every crawl. Invalid numeric
+arguments (`limit: "sixty"`, `limit: -1`) are rejected before the gate runs, so a
+malformed request can never slip past it.
+
+```json
+{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"tavily-crawl","arguments":{"url":"https://docs.example.com","limit":200,"max_depth":3}}}
+```
+
+```json
+{
+  "status": "approval_required",
+  "reason": "limit 200 exceeds the 25-page approval limit; max_depth 3 exceeds the auto-approved depth 2",
+  "tool": "tavily-crawl",
+  "args": {"url": "https://docs.example.com", "limit": 200, "max_depth": 3},
+  "effective_limit": 200,
+  "effective_depth": 3,
+  "approval_limit": 25,
+  "max_depth_without_approval": 2,
+  "estimated_pages": 200,
+  "confirmation_token": "tvly-approval.eyJ2IjoxLCJ0b29sIjoidGF2aWx5LWNyYXdsIi...<sig>",
+  "token_id": "9f1c2d3e4a5b6c7d",
+  "expires_at": "2025-03-04T05:11:07Z",
+  "next_step": "Show the requested crawl to a human. Once approved, call tavily-crawl-confirm with this confirmation_token and no other arguments to execute exactly this request."
+}
+```
+
+`estimated_pages` is the page cap implied by the effective limit: an upper
+bound on fetched pages, not a prediction. `approval_required` is **not** an
+error (`isError: false`): the call succeeded in producing an approval request.
+`args` is exactly what would be executed, so a client or human can show it
+before approving.
+
+### Confirming
+
+A human (or an agent relaying to one) approves by calling `tavily-crawl-confirm`
+with the token and nothing else:
+
+```json
+{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"tavily-crawl-confirm","arguments":{"confirmation_token":"tvly-approval.eyJ2IjoxLCJ..."}}}
+```
+
+The confirmed call forwards the approved arguments to `POST /crawl` and returns
+the API response in the usual content block. The token itself is never sent to
+the API. Repeating the approved arguments alongside the token is allowed as a
+cross-check - they must match exactly, otherwise the call is rejected.
+
+### Token rules
+
+- HMAC-SHA256 signed with `TAVILYD_MCP_APPROVAL_SECRET`, or with a random
+  per-process secret when that variable is unset.
+- The signature covers the tool, the full crawl arguments and their SHA-256
+  digest, a random 16-byte nonce, and the expiry, so a token cannot be edited,
+  retargeted, or moved to another request.
+- Single use: the nonce is consumed before execution. A token whose run fails
+  (API error, timeout) stays consumed - request a new approval. Concurrent
+  redemptions of one token execute at most once. The redeemed-nonce set is per
+  process, so when several MCP replicas share a secret a token is single use per
+  replica; keep approvals on one replica (sticky routing) if that matters.
+- Expires 5 minutes after issue; `expires_at` is in the response. Expiry is
+  checked against the process clock, and a token is rejected at its exact expiry
+  instant.
+- Unverified tokens are rejected before any payload field is trusted, so a
+  rejection never echoes data from a forged token.
+
+Rejections are `isError: true` with a structured document:
+
+```json
+{
+  "status": "rejected",
+  "reason": "token_already_used",
+  "message": "approval token was already used; request a new approval with tavily-crawl",
+  "tool": "tavily-crawl-confirm",
+  "token_id": "9f1c2d3e4a5b6c7d"
+}
+```
+
+| `reason` | meaning |
+|---|---|
+| `invalid_token` | empty token, wrong shape, or wrong version prefix |
+| `invalid_signature` | payload or signature altered, or minted with a different secret |
+| `invalid_payload` | signed payload is unusable (version, tool, or argument digest mismatch) |
+| `expired_token` | past `expires_at`; issue a new `tavily-crawl` request |
+| `token_already_used` | already redeemed (replay); issue a new `tavily-crawl` request |
+| `args_mismatch` | arguments repeated alongside the token differ from the approved ones |
+
+Because the default secret is generated per process, approvals do not survive a
+restart: set `TAVILYD_MCP_APPROVAL_SECRET` (at least 16 bytes, e.g.
+`make secret`) when the MCP server restarts or runs as several replicas behind a
+load balancer. The secret and the token are never logged.
+
+### Audit log
+
+Set `TAVILYD_MCP_AUDIT_LOG=/var/log/tavilyd/mcp-audit.jsonl` to append one JSON
+object per approval event. It is off by default; the file is created `0600` on
+POSIX systems, and each event is flushed and closed immediately, so log rotation
+needs no signal.
+
+```json
+{"timestamp":"2025-03-04T05:06:07.123456789Z","event":"requested","tool":"tavily-crawl","outcome":"approval_required","reason":"limit 200 exceeds the 25-page approval limit","token_id":"9f1c2d3e4a5b6c7d","expires_at":"2025-03-04T05:11:07Z","args":{"url":"https://docs.example.com","limit":200,"max_depth":3}}
+{"timestamp":"2025-03-04T05:07:02.000000001Z","event":"approved","tool":"tavily-crawl-confirm","outcome":"approved","token_id":"9f1c2d3e4a5b6c7d","expires_at":"2025-03-04T05:11:07Z","args":{"url":"https://docs.example.com","limit":200,"max_depth":3}}
+{"timestamp":"2025-03-04T05:07:41.900000000Z","event":"executed","tool":"tavily-crawl-confirm","outcome":"ok","token_id":"9f1c2d3e4a5b6c7d","api_status":200,"args":{"url":"https://docs.example.com","limit":200,"max_depth":3}}
+{"timestamp":"2025-03-04T05:08:10.500000000Z","event":"rejected","tool":"tavily-crawl-confirm","outcome":"rejected","reason":"token_already_used","token_id":"9f1c2d3e4a5b6c7d"}
+```
+
+| field | meaning |
+|---|---|
+| `timestamp` | RFC 3339 with nanoseconds, UTC |
+| `event` | `requested`, `approved`, `executed`, or `rejected` |
+| `tool` | the tool that produced the event |
+| `outcome` | `approval_required`, `approved`, `ok`, `api_error`, or `rejected` |
+| `reason` | gate reason, rejection reason, `api_status_<code>`, or `api_unreachable` |
+| `token_id` | non-secret identifier of the token; absent for unverified tokens |
+| `expires_at` | token deadline, when it is known |
+| `api_status` | upstream status code for `executed` events |
+| `args` | the crawl arguments, with credential-looking fields (`api_key`, `*token*`, `*secret*`, `*password*`, ...) replaced by `[redacted]` |
+
+Small crawls that never enter the approval flow are not audited; they are
+ordinary proxied requests. Audit failures are reported on stderr and never fail
+a tool call.
 
 ## Build and run
 
@@ -54,6 +200,12 @@ MCP_API_KEY="$API_KEY" \
 |---|---|---|
 | `MCP_API_URL` | `http://127.0.0.1:8080` | tavilyd base URL |
 | `MCP_API_KEY` | empty | sent as `Authorization: Bearer` to the API |
+| `TAVILYD_MCP_CRAWL_APPROVAL_LIMIT` | `25` | crawl page limit above which a human approval is required; `0` approves nothing automatically |
+| `TAVILYD_MCP_APPROVAL_SECRET` | random per process | HMAC secret for approval tokens, at least 16 bytes; set it when the process restarts or runs replicated |
+| `TAVILYD_MCP_AUDIT_LOG` | empty (off) | path of the JSONL approval audit log |
+
+Invalid values abort startup instead of falling back to a default, matching the
+rest of the server's configuration.
 
 The MCP process itself does **not** authenticate callers. Keep HTTP mode on
 loopback/Tailscale, or put an authenticated reverse proxy in front of it. Never
@@ -99,7 +251,7 @@ Protect the port with Tailscale/ACL or a reverse proxy.
 {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"tavily-search","arguments":{"query":"kubernetes readiness probe","max_results":3}}}
 ```
 
-`initialize` reports protocol `2024-11-05`; `tools/list` returns the five tools;
+`initialize` reports protocol `2024-11-05`; `tools/list` returns the six tools;
 `tools/call` returns MCP content blocks containing the API's JSON response. If
 the API returns an error/status >= 300, the tool result has `isError: true` and
 the error text in the content block.
@@ -119,7 +271,7 @@ the error text in the content block.
 
 ## Verified status
 
-Stdio `initialize`, `tools/list` (5 tools) and a `tools/call tavily-search`
+Stdio `initialize`, `tools/list` (6 tools) and a `tools/call tavily-search`
 round-trip were exercised against a running tavilyd instance. The MCP transport
 returned valid JSON-RPC; an empty result set in that call came from upstream
 search results, not from MCP framing. HTTP mode exposes `POST /mcp` and

@@ -230,6 +230,7 @@ startup. Defaults from `internal/config/config.go` plus compose-only vars.
 | `RERANK_BATCH_SIZE` | `16 (compose)` |
 | `RERANK_DTYPE` | `fp16 (compose)` |
 | `RERANK_MAX_LENGTH` | `512 (compose)` |
+| `RERANK_PROVIDER` | `tei` (or `none` for BM25-only ranking) |
 | `SEARXNG_SECRET` | `required by compose (openssl rand -hex 32)` |
 | `TAVILYD_VERSION` | `1.2.0` |
 | `TAVILY_API_KEY` | `(unset; eval comparison only)` |
@@ -580,6 +581,20 @@ duckduckgo 19.1, 620; brave 19.2, 623 (0% empty). Full tables in
 - **Silent env wiring bugs**: `SNIPPET_FALLBACK` existed as a struct field but the
   loader never read it, so an eval run silently used the wrong config. Any new
   env var needs a loader test, not just a struct field.
+- **Minimal Compose is a separate profile, not a smaller full stack.**
+  `docker-compose.minimal.yml` has two containers (`api` + `searxng`), no Redis,
+  no key management, no browser/semantic/research. `/livez` is the healthcheck and
+  stays 200; `/health` reports `down` because Redis is absent. Do not `--scale api`
+  on it. See `docs/minimal.md`.
+- **Snapshot identity shares `SNAPSHOT_TTL` with the payload.** A capture writes
+  `snap:<date>:<params>`, `snapuid:<uid>` and `snapidx:<date>:<params>` with one TTL,
+  so a UID never outlives the bytes it names — and shortening the TTL to save memory
+  also shortens the audit trail an external system may be citing. The index is a
+  read-modify-write under a process-local lock (at most 32 refs, rewritten per
+  capture): two replicas capturing the same query in the same instant can lose one
+  index line, and the orphaned record stays readable by its UID. `GET /snapshots/{uid}`
+  reads the same cache as the payload, so it answers 404 in a deployment that lost
+  Redis and restarted — the payload is gone as well.
 
 ## Pending (ordered)
 

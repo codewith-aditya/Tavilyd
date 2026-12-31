@@ -17,6 +17,11 @@ import (
 //
 // The key normalises the depth to "snapshot", so a query captured with any depth can
 // be replayed with search_depth "snapshot" as long as the other parameters match.
+//
+// Each capture also mints a snapshot UID (snap_<timestamp>_<hex>) that names that
+// capture and nothing else; snapshot_uid.go holds the store, the minting rules and
+// GET /snapshots/{uid}. The date key above is unchanged and remains the replay key:
+// a date replay serves the newest capture for that date and reports its UID.
 
 func searchCacheKey(v *ValidatedSearch, version string) string {
 	return cache.SearchKeyInput{
@@ -33,11 +38,26 @@ func searchCacheKey(v *ValidatedSearch, version string) string {
 	}.Key()
 }
 
-func snapshotSearchKey(v *ValidatedSearch, version, id string) string {
+// snapshotParamsHash is the parameter fingerprint a capture is filed under: the
+// normal search key of the same request with the depth normalized to "snapshot", so
+// a query captured with any depth replays with the snapshot depth as long as the
+// other parameters match. It is the identity half of the cache key, and the value a
+// caller can compare between two captures to see they asked the same thing.
+func snapshotParamsHash(v *ValidatedSearch, version string) string {
 	clone := *v
 	clone.SearchDepth = "snapshot"
 	clone.SnapshotID = ""
-	return "snap:" + id + ":" + searchCacheKey(&clone, version)
+	return searchCacheKey(&clone, version)
+}
+
+// snapshotPayloadKey is the date-keyed payload entry: snap:<YYYYMMDD>:<params hash>.
+// Unchanged from the first version of snapshots, so old captures keep replaying.
+func snapshotPayloadKey(id, paramsHash string) string {
+	return "snap:" + id + ":" + paramsHash
+}
+
+func snapshotSearchKey(v *ValidatedSearch, version, id string) string {
+	return snapshotPayloadKey(id, snapshotParamsHash(v, version))
 }
 
 // snapshotCutoff is the end of the snapshot day in UTC: a page fetched after it did

@@ -1,0 +1,120 @@
+# Minimal, BM25-only stack: exactly two containers (api + searxng).
+#
+# This is the onboarding path for a laptop or a small VM. It deliberately drops
+# every optional service from docker-compose.yml: no Redis, no cross-encoder
+# reranker, no Chromium, no proxy relay and no nginx edge. Ranking is BM25
+# (lexical), caching is the in-process LRU only, and key management is off.
+#
+#   docker compose -f docker-compose.minimal.yml up -d
+#
+# Limitations and a curl example: README.md, "Minimal setup (BM25 only)".
+
+name: tavilyd-minimal
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "50m"
+    max-file: "3"
+
+services:
+  searxng:
+    # Same image and settings as the full stack: the api is the only client and
+    # this SearXNG is reachable only on the compose network, never from the host.
+    image: searxng/searxng:2026.11.21-c6ee3e9fd
+    restart: unless-stopped
+    entrypoint: ["/etc/searxng/entrypoint.sh"]
+    environment:
+      SEARXNG_BASE_URL: "http://searxng:8080/"
+      # A fixed development secret keeps the one-liner working without a .env.
+      # Set SEARXNG_SECRET (openssl rand -hex 32) for anything beyond localhost.
+      SEARXNG_SECRET: "${SEARXNG_SECRET:-tavilyd-minimal-dev-secret}"
+      PROXY_SEARXNG: "off"
+    volumes:
+      - ./searxng:/etc/searxng:ro
+      - searxng-cache:/var/cache/searxng
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8080/healthz"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    mem_limit: 2g
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+
+  api:
+    # Reuses the full stack's Dockerfile and image tag, so an existing
+    # `docker compose build` is not repeated here.
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        VERSION: "${TAVILYD_VERSION:-1.2.0}"
+    image: tavilyd:${TAVILYD_VERSION:-1.2.0}
+    restart: unless-stopped
+    environment:
+      # --- service discovery ------------------------------------------------
+      HTTP_ADDR: ":8080"
+      SEARXNG_URL: "http://searxng:8080"
+      # Syntactically valid on purpose: nothing answers on `redis` in this
+      # profile. cache.New pings it once, logs a warning and serves from the
+      # in-process LRU; usage.Store connects lazily, so its writes are
+      # best-effort and a failing write never fails a request.
+      REDIS_URL: "redis://redis:6379/0"
+      # --- stripped stack ---------------------------------------------------
+      # BM25 only: no TEI client is built, so no request pays for a dial to a
+      # reranker host that is not there. Ranking is the in-process BM25.
+      RERANK_PROVIDER: "none"
+      # BROWSER_URL=off disables the extraction/tier-2 browser; BROWSE_ENABLED is
+      # the research browsing switch. Both are off: there is no Chromium here.
+      BROWSER_URL: "off"
+      BROWSE_ENABLED: "off"
+      SCREENSHOT_ENABLED: "off"
+      SEMANTIC_ENABLED: "off"
+      RESEARCH_ENABLED: "false"
+      # Direct egress only: no proxy relay and no second, proxied SearXNG.
+      PROXY_MODE: "off"
+      SEARXNG_PROXY_URL: ""
+      # No shared Redis: the token bucket is per process, and an empty ADMIN_KEY
+      # leaves /keys unmounted (no key issuance, no revocation).
+      RATE_LIMIT_BACKEND: "local"
+      ADMIN_KEY: ""
+      # Optional. Set API_KEY in the environment (or in a local .env) to require
+      # `Authorization: Bearer <key>`; empty serves the API unauthenticated.
+      API_KEY: "${API_KEY:-}"
+    depends_on:
+      searxng:
+        condition: service_healthy
+    ports:
+      - "${PUBLISH_PORT:-8080}:8080"
+    read_only: true
+    tmpfs:
+      - /tmp:size=256m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD", "/server", "-healthcheck"]
+      interval: 15s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+    # 2g is enough for BM25 search and extraction without a browser; raise it if
+    # this instance is expected to crawl at volume.
+    mem_limit: 2g
+    logging: *default-logging
+
+networks:
+  backend:
+    driver: bridge
+    # Not "internal: true": SearXNG needs egress to reach the web.
+
+volumes:
+  searxng-cache:

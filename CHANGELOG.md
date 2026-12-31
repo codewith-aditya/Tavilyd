@@ -4,6 +4,62 @@ All notable changes to this project. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow the
 tag this repository was cut from.
 
+## Unreleased
+
+### Added
+
+- **Two-container minimal profile.** `docker-compose.minimal.yml` serves BM25-only
+  search with just `api` + `searxng`: no Redis, no GPU reranker, no Chromium, no
+  edge. `RERANK_PROVIDER=none` builds no TEI client at all, the cache falls back to
+  the in-process LRU, and usage writes cool down for 30 s after a failure so a
+  Redis-less deployment does not pay a dial timeout on every request. The profile
+  keeps `snapshot_uid`, the ranking headers and the normal Tavily schema; its
+  limits and the JSON-format/502 troubleshooting are in `docs/minimal.md`.
+- **MCP human approval for large crawls.** `tavily-crawl` now returns
+  `approval_required` with a signed, single-use, five-minute token when the
+  effective limit exceeds `TAVILYD_MCP_CRAWL_APPROVAL_LIMIT` (default 25) or the
+  depth exceeds 2. The new `tavily-crawl-confirm` tool executes the exact approved
+  arguments; tampered, expired, reused or mismatched tokens are rejected. An
+  optional JSONL audit log records requested/approved/executed/rejected events.
+- **Ranking provenance headers.** `POST /search` and `POST /exa/search` now carry
+  `X-Rerank-Engine` (`tei`/`bm25`/`none`), `X-Rerank-Degraded` and, when the
+  ranking is not the GPU's, `X-Rerank-Reason` (`tei_unavailable`, `tei_disabled`,
+  `fast_depth`, `deadline`, `no_extracted_pages`, `no_candidates`). The values come
+  from the scoring call itself, are stored with the cached payload and are also
+  reported in a stream's `done` event, so a degraded reranker is visible to the
+  caller instead of only in the log. `rerank.Scorer.Rerank` keeps its signature;
+  `RerankWithMeta` returns the provenance next to the scores.
+- **`debug_ranking` ranking comparison.** `POST /search` with
+  `"debug_ranking": true`, authenticated with the admin credential (`ADMIN_KEY`),
+  re-scores the captured candidate passages with the GPU cross-encoder and with
+  BM25 and returns `ranking_compare` (`gpu_top3`, `bm25_top3`, `overlap`, and a
+  `reason` when the GPU leg is unavailable). It costs one extra GPU pass, never
+  reorders `results`, bypasses the search cache and is rejected for
+  `snapshot_id`/`index_only` combinations.
+- **Snapshot UIDs.** Every captured search snapshot now mints a stable unique ID,
+  `snap_<YYYYMMDD>T<hhmmss>_<16 hex>` (64 bits of `crypto/rand`), returned as
+  `snapshot_uid` in the `/search` response and as `X-Snapshot-UID`, on the capture and
+  on the replay. Two captures of the same query on the same day get distinct UIDs;
+  a date replay reports the newest capture for that date and parameter set,
+  deterministically (`captured_at`, then the UID as the tie-break). The audit record -
+  uid, date, query, `captured_at`, `expires_at`, cache key, params hash and the
+  capturing key's fingerprint - is stored beside the payload under the same
+  `SNAPSHOT_TTL`, so identity and payload expire together. No UID is minted for a
+  cache hit, `?nocache=1`, a partial payload or a streamed search.
+- **`GET /snapshots/{uid}`.** Reads the provenance of one capture: metadata only,
+  never results, the same credential as a replay, no credits. Unknown, expired,
+  malformed and other-tenant UIDs are all `404 Snapshot not found`.
+- Scope is stated, not faked: extracting a snapshot (`extract_depth: "snapshot"`) is
+  a date-bounded view of the page cache rather than a captured record, so it carries
+  no UID. A `snap_...` value in an audit trail always names a captured search.
+
+
+### Compatibility
+
+- The date key `snap:<YYYYMMDD>:<key>` is unchanged, so a capture made before this
+  release replays with a `200` and no `snapshot_uid`. Nothing has to be migrated and
+  no client has to change.
+
 ## 1.2.0 — 2026-12-29
 
 Nine releases' worth of features in one: snapshots, browsing research, guardrails,

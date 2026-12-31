@@ -163,10 +163,18 @@ func newTestEnv(t *testing.T, overrides map[string]string) *testEnv {
 		Tokens: cfg.ChunkTokens, Overlap: cfg.ChunkOverlap, MaxPerPage: cfg.MaxChunksPerPage,
 		CharsPerToken: cfg.CharsPerToken, Margin: cfg.TokenSafetyMargin,
 	})
+	// ADMIN_KEY is wired the way main.go wires it when no key store is needed:
+	// the authenticator alone, so the administrative credential exists without a
+	// Redis-backed key-management surface.
+	var adminAuth *security.Authenticator
+	if cfg.AdminKey != "" {
+		adminAuth = security.NewAuthenticator([]string{cfg.AdminKey})
+	}
 	srv := NewServer(Deps{
 		Config: cfg, Log: log, Metrics: metrics, Cache: c, Searcher: searcher, Extractor: extractor,
 		Scorer: scorer, Chunker: chunker, Auth: security.NewAuthenticator(cfg.APIKeys),
-		Limiter: security.NewRateLimiter(cfg.RateLimitRPS, cfg.RateLimitBurst, time.Minute),
+		AdminAuth: adminAuth,
+		Limiter:   security.NewRateLimiter(cfg.RateLimitRPS, cfg.RateLimitBurst, time.Minute),
 	})
 	ts := httptest.NewServer(srv.Router())
 	t.Cleanup(func() {

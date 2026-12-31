@@ -10,7 +10,7 @@ ranking and the failure paths that keep results flowing.
 flowchart TB
     q["POST /search"] --> auth["auth + rate limit + quota"]
     auth --> cache{"LRU<br/>Redis L2"}
-    cache -->|hit| resp["200 + X-Timing"]
+    cache -->|hit| resp["200 + X-Timing<br/>+ X-Rerank-*"]
     cache -->|miss| sf["single-flight"]
     sf --> disc["discovery"]
     subgraph disc["discovery"]
@@ -71,6 +71,41 @@ flowchart TB
    Fewer than `max_results` is valid; unused candidates are fetched for backfill
    only while the deadline allows.
 
+### Provenance
+
+The scoring call returns its own provenance (`internal/rerank.Meta`: engine,
+degraded, reason) with the scores. The pipeline records it on the payload as
+`rerank`, so a cache hit or a snapshot replay reports how the ranking it serves
+was produced. `internal/api/ranking.go` turns it into `X-Rerank-Engine`,
+`X-Rerank-Degraded` and `X-Rerank-Reason`; a stream reports the same object in its
+`done` event because its status line is already written by then.
+
+Nothing on the server remembers a "last call": two concurrent searches cannot
+swap provenance, and the engine name always describes the pass that decided the
+order — never the internal lexical pre-filter (`preselect`) or the discovery
+snippet pre-score.
+
+| engine | degraded | reason | when |
+|---|---|---|---|
+| `tei` | `false` | — | the GPU cross-encoder scored the selected chunks |
+| `bm25` | `true` | `tei_unavailable` | TEI failed; BM25 answered, the search still succeeded |
+| `bm25` | `true` | `tei_disabled` | no GPU reranker is configured |
+| `bm25` | `true` | `fast_depth` | `search_depth: fast` is lexical by design |
+| `bm25` | `true` | `deadline` | under 500 ms of budget left for a round trip |
+| `none` | `false` | — | `ultra-fast` never reranks (requested, not degraded) |
+| `none` | `true` | `no_extracted_pages` | every page failed; discovery snippets with a fixed score |
+
+### Ranking comparison (`debug_ranking`)
+
+An admin-only request flag (`ADMIN_KEY`, never a customer key) re-scores the
+captured candidate passages with the GPU cross-encoder and with BM25 and returns
+`ranking_compare` — `gpu_top3`, `bm25_top3`, the URL `overlap` and a `reason` when
+the GPU leg is unavailable. The captured set is the exact list the main pass
+scored, and the comparison never reorders `results`. It is the only extra GPU pass
+in the codebase and only runs when asked; debug requests bypass the search cache
+in both directions so a comparison can neither be served stale nor leak into a
+normal response.
+
 ## Budgets and failure modes
 
 | control | behavior |
@@ -79,7 +114,7 @@ flowchart TB
 | discovery timeout | `SEARXNG_TIMEOUT`; returns 502/504 only if no candidates |
 | tier-1 timeout | per-page; timeout becomes snippet fallback |
 | tier-2 | only `advanced`; browser breaker/tab pool bound concurrency |
-| reranker down | BM25 fallback, health degraded |
+| reranker down | BM25 fallback, health degraded, `X-Rerank-Engine: bm25` + `X-Rerank-Reason: tei_unavailable` |
 | Redis down | cacheless; no 5xx |
 | all pages fail | snippet-only results; never an empty 200 |
 
@@ -93,6 +128,7 @@ in `BENCHMARKS.md`.
 |---|---|
 | `internal/search/` | SearXNG client, dedupe, domain filter, engine selection |
 | `internal/extract/` | uTLS fetcher, browser pool, readability, cleanup, chunking |
-| `internal/rerank/` | chunks, TEI client, BM25 fallback, preselect |
+| `internal/rerank/` | chunks, TEI client, BM25 fallback, preselect, per-call provenance |
 | `internal/api/handlers.go` | pipeline orchestration, cache, floors, backfill |
+| `internal/api/ranking.go` | `X-Rerank-*` headers, candidate capture, GPU-vs-BM25 comparison |
 | `internal/cache/` | LRU + Redis + single-flight |

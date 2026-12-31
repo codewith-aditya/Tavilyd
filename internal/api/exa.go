@@ -284,6 +284,9 @@ func (s *Server) HandleExaSearch(w http.ResponseWriter, r *http.Request) {
 	}
 	s.finishTimings(timings)
 	w.Header().Set("X-Timing", timings.Header())
+	// Same scorer as /search, so the same provenance headers: a facade over a
+	// degraded reranker must not look healthier than the API it mirrors.
+	setRerankHeaders(w, payload.Rerank)
 	credits := 1
 	if v.SearchDepth == "advanced" {
 		credits = 2

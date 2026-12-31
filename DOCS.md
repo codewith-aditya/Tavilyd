@@ -9,8 +9,9 @@ reference; deeper detail lives in the linked files.
 | [ARCHITECTURE.md](ARCHITECTURE.md) | services, request lifecycle, concurrency, caching, security, design trade-offs |
 | [BENCHMARKS.md](BENCHMARKS.md) | measured latency, 60/100-query quality evals, engine/proxy/reranker numbers, reproduction |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | development setup, tests, lint, PR checklist, adding config/engines |
-| [MCP server](docs/mcp.md) | stdio + HTTP MCP tools, 5 tools, Claude Code setup, working GIF, security |
+| [MCP server](docs/mcp.md) | stdio + HTTP MCP tools, 6 tools, large-crawl human approval, Claude Code setup, working GIF, security |
 | [MCP architecture](docs/mcp-architecture.md) | adapter topology, JSON-RPC lifecycle, tool map, failure modes |
+| [Minimal setup](docs/minimal.md) | two-container BM25-only profile: quick start, auth, limits, health, 502 troubleshooting |
 | [Search architecture](docs/search-architecture.md) | discovery, extraction, reranking, floors and budgets |
 | [Semantic layer](docs/semantic-layer.md) | embedders, the local index, hybrid scoring and `findSimilar` |
 | [Screenshot endpoint](docs/screenshot.md) | `POST /screenshot`: render modes, caching, error mapping, SSRF rules |
@@ -378,6 +379,7 @@ Key fields:
 | `include_images` | supported; per-result `<img>` URLs plus top-level image results |
 | `chunks_per_source` | 1–3, default 3 |
 | `index_only` | answer from the local mini-index instead of discovery; empty is a normal `200`, `X-Search-Source: index` (or `disabled` when `INDEX_ENABLED=off`); never falls back — see [docs/index.md](docs/index.md) |
+| `debug_ranking` | `true` adds `ranking_compare` (GPU vs BM25 top-3 on the same candidates) to the response; **requires** the admin credential and one extra GPU pass — see [Ranking comparison](#ranking-comparison-debug_ranking) |
 
 Response shape:
 
@@ -399,6 +401,110 @@ with `400`, `401`, `402`, `422`, `429`, `502` or `504`. The `request_id` is the
 same value as the `X-Request-ID` header and the one in the server log, so a
 client can quote it. Unknown request fields are ignored.
 
+### Ranking provenance (`X-Rerank-*`)
+
+Every `/search` and `/exa/search` response says which engine produced its scores,
+so a client can tell "the GPU reranker answered" from "BM25 answered because the
+GPU was down" without reading server logs. The values describe the scoring call of
+that request; they are never a process-wide "last result", so two concurrent
+searches cannot report each other's state.
+
+| header | values | meaning |
+|---|---|---|
+| `X-Rerank-Engine` | `tei`, `bm25`, `none` | `tei`: the GPU cross-encoder ranked the passages. `bm25`: in-process lexical scoring. `none`: no ranking step ran (see the reasons below). |
+| `X-Rerank-Degraded` | `true`, `false` | `true` when the response is not GPU-ranked although the pipeline intends to rank. `false` for a GPU ranking and for requests that ask for no reranking (`ultra-fast`). |
+| `X-Rerank-Reason` | short code | present only when the ranking is not the GPU's; absent on a healthy `tei` response. |
+
+| reason | engine | why |
+|---|---|---|
+| `tei_unavailable` | `bm25` | TEI failed: network error, non-200, timeout or an open circuit breaker. The search still answers. |
+| `tei_disabled` | `bm25` | the deployment has no GPU reranker wired at all. |
+| `fast_depth` | `bm25` | the caller asked for `search_depth: fast`, which is lexical by design. |
+| `deadline` | `bm25` | too little of the request budget was left for a network round trip. |
+| `no_extracted_pages` | `none` | no page survived extraction, so the results are discovery snippets with a constant score. |
+
+`ultra-fast` deliberately reranks nothing and reports `none` / `false` with no
+reason: nothing was skipped that the caller asked for. `debug_ranking` adds one
+more code, `no_candidates`, which only appears inside `ranking_compare`.
+
+```bash
+curl -sS -D - -o /dev/null -X POST http://localhost:8080/search \
+  -H "Authorization: Bearer $TAVILY_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"query":"kubernetes readiness probe"}' | grep -i '^x-rerank'
+# X-Rerank-Engine: tei
+# X-Rerank-Degraded: false
+```
+
+Notes:
+
+- A cache hit reuses the provenance stored with the payload, so a cached response
+  keeps saying `tei` instead of flipping to `none` because no scorer ran this
+  time. A cache entry or snapshot captured by a release before these headers
+  reports `none`.
+- Streaming responses (`"stream": true`) write their status line before ranking
+  runs, so they carry the same information in the `done` event as `rerank` instead
+  of as headers.
+- Replays (`search_depth: snapshot`) report the provenance of the date they were
+  captured from.
+- The headers are diagnostic: they never change the response body or the result
+  order.
+
+### Ranking comparison (`debug_ranking`)
+
+`"debug_ranking": true` answers "would BM25 have ordered these pages differently?"
+on the candidate passages this request actually scored. It is an operator tool:
+
+- The request must carry the **admin credential** (`ADMIN_KEY`) as `X-API-Key` (or
+  `Authorization: Bearer`). A customer key gets `403`, no credential gets `401`;
+  `ADMIN_KEY` stays rejected on `/search` for every other request, as documented
+  in [API keys](#api-keys-rpm-and-credits).
+- It costs **one extra GPU pass** and is never part of a normal request. Debug
+  requests do not read or write the search cache, so a cached answer can never
+  carry a comparison and the comparison can never leak into a normal response.
+- The returned `results` are exactly what the normal pipeline produced; only the
+  diagnostic field is added.
+- Not available with `snapshot_id` (a replay has no candidates to re-score) or
+  `index_only` (the local index does not rerank): both are a `400`.
+
+```bash
+curl -sS -X POST http://localhost:8080/search \
+  -H "X-API-Key: $ADMIN_KEY" -H 'Content-Type: application/json' \
+  -d '{"query":"kubernetes readiness probe","max_results":3,"debug_ranking":true}' \
+  | python3 -m json.tool
+```
+
+```json
+{
+  "query": "kubernetes readiness probe",
+  "results": [{"title": "...", "url": "https://...", "content": "...", "score": 0.87}],
+  "ranking_compare": {
+    "gpu_top3":  [{"url": "https://a.example/probe", "score": 0.87},
+                  {"url": "https://b.example/health", "score": 0.62}],
+    "bm25_top3": [{"url": "https://b.example/health", "score": 0.31},
+                  {"url": "https://a.example/probe", "score": 0.28}],
+    "overlap": 2
+  },
+  "response_time": 1.24,
+  "request_id": "..."
+}
+```
+
+- `gpu_top3` / `bm25_top3` are the top three **documents** by that backend's score
+  for its best captured passage (a page contributes several passages; only its
+  best counts). Numbers are on each backend's own 0–1 scale, so compare the order
+  and the overlap, not the magnitudes.
+- `overlap` is how many URLs both lists share. `3` with different orders means
+  both rankers found the same pages in a different sequence; fewer than 3 means
+  they disagree about which pages belong on top.
+- `reason` appears only when the GPU leg could not run (`tei_unavailable`,
+  `tei_disabled`, `deadline`, `no_candidates`). It uses the same short codes as
+  `X-Rerank-Reason`, but they describe the debug pass: a comparison can fail on
+  budget while the response itself was GPU-ranked, and the headers say so.
+  `gpu_top3` is then an empty array and `bm25_top3` is still filled, so a client
+  can always parse both.
+- The field is omitted from every response that did not ask for it, and it is not
+  part of the cached payload.
+
 ### Streaming results
 
 Set `"stream": true` on `POST /search` to receive progress as server-sent events
@@ -410,7 +516,7 @@ instead of one JSON body. The pipeline is unchanged; the stages are simply visib
 | `stage` | `stage:"discovery"`, `elapsed_ms`, `results[]` | engines answered, pages not fetched yet |
 | `stage` | `stage:"results"`, `elapsed_ms`, `results[]`, `partial` | extraction and reranking finished |
 | `answer` | `answer` or `status:"unavailable"` | only when `include_answer` is set |
-| `done` | `response` (the normal JSON body), `timing`, `cached`, `credits` | last event |
+| `done` | `response` (the normal JSON body), `timing`, `cached`, `credits`, `rerank` (the `X-Rerank-*` values) | last event |
 | `error` | `error`, `request_id` | after headers, when the search fails |
 
 ```bash
@@ -427,6 +533,9 @@ Notes:
 - `EventSource` cannot POST a body; use `fetch` with a streaming reader, or a client
   library that supports POST over SSE.
 - Billing is identical to the JSON path (one credit, two for `advanced`).
+- A stream cannot carry the `X-Rerank-*` headers (its status line is written
+  before ranking runs), so the `done` event carries the same object as `rerank`,
+  and a `debug_ranking` stream carries `ranking_compare` inside `response`.
 
 ## Local index (`INDEX_ENABLED`)
 
@@ -755,6 +864,74 @@ Limitations, stated plainly: a snapshot only contains queries that were run whil
 capture was on. It is not a global index freeze, and the capture key ignores depth
 (other parameters must match).
 
+### Snapshot UIDs (audit trail)
+
+A date names a *slot*, not a capture: run the same query three times on the 29th and
+all three wrote the same key, so the first two payloads are gone. Anything that has
+to cite a capture - a compliance log, an eval's provenance record, a customer
+dispute - needs an identifier for the bytes that were served. Every capture
+therefore mints one:
+
+```
+snap_<YYYYMMDD>T<hhmmss>_<16 hex>          snap_20261229T100412_9f2c1a7d3b4e5f60
+```
+
+- 64 bits of `crypto/rand`. Two captures of the same query on the same day get two
+  different UIDs even though they share a date, and a collision is checked before
+  the record is written. The timestamp prefix is only there so a human can sort a
+  list of UIDs by eye; ordering is always decided by `captured_at`.
+- The search response carries it as `snapshot_uid` and as `X-Snapshot-UID`, for a
+  capture and for a replay. A replay names the **newest** capture for that date and
+  parameter set, deterministically (same answer from every replica that can read the
+  record, `captured_at` first and the UID as the tie-break).
+- No UID is minted when no capture happened: a search-cache hit, `?nocache=1`, a
+  partial payload (`X-Partial-Results: true`) and a streamed search all answer
+  without one. A replay of a capture made before this feature answers without one
+  too - the date key still works, unchanged, and nothing has to be migrated.
+- Three entries are written per capture, all under `SNAPSHOT_TTL` so they expire
+  together: `snap:<date>:<params hash>` (the payload, as before),
+  `snapuid:<uid>` (the audit record) and `snapidx:<date>:<params hash>` (that day's
+  captures, newest last, capped at 32 refs).
+
+Read the provenance of one capture - metadata only, never results:
+
+```bash
+curl -sS http://localhost:8080/snapshots/snap_20261229T100412_9f2c1a7d3b4e5f60 \
+  -H "Authorization: Bearer $API_KEY" | jq
+# {
+#   "snapshot_uid": "snap_20261229T100412_9f2c1a7d3b4e5f60",
+#   "snapshot_id": "20261229",
+#   "query": "kubernetes readiness probe",
+#   "captured_at": "2026-12-29T10:04:12.318Z",
+#   "expires_at": "2027-01-28T10:04:12.318Z",
+#   "cache_key": "snap:20261229:srch:9b1f...",
+#   "params_hash": "srch:9b1f..."
+# }
+```
+
+- `GET /snapshots/{uid}` needs the same credential as the replay and costs no
+  credits. Unknown, expired and malformed UIDs are all `404 Snapshot not found`,
+  as is a UID captured by another key: a probe cannot tell "exists but not yours"
+  from "does not exist". `captured_at`/`expires_at` are UTC and `expires_at` is
+  exactly `captured_at + SNAPSHOT_TTL`.
+- Two captures of the same query can be compared by `params_hash`: equal means the
+  parameters matched and only the payload changed.
+
+Scope and known limits:
+
+- **Search only.** `extract_depth: "snapshot"` is a date-bounded *view* of the page
+  cache, not a captured record, so it has no UID to mint. Numbers of the form
+  `snap_...` in an audit trail always refer to a captured search.
+- The payload stays shared across keys, as it always was: two keys replaying the
+  same query on the same date see the same bytes, and a replay names the capture
+  those bytes came from. The *metadata* is scoped to the key that captured it, so a
+  UID returned by another key's replay answers `404` here. That is deliberate: the
+  payload was always shared, the audit record was never anyone else's to read.
+- The per-day index is updated by a read-modify-write guarded by a process-local
+  lock. Two replicas capturing the same query in the same instant can lose one index
+  line (never the audit record: `snapuid:<uid>` is written independently and stays
+  readable by UID). With one replica - the default deployment - the index is exact.
+
 ## PII and prompt-injection guardrails
 
 A search API is an egress channel, so a query is checked before it leaves the box.
@@ -1036,6 +1213,7 @@ Useful greps:
 | Goal | Filter |
 |---|---|
 | incidents only | `"outcome":"server_error"` |
+| reranker degradation | `"reranker unavailable, falling back to BM25"` |
 | caller mistakes | `"outcome":"client_error"` |
 | crashed handlers | `"msg":"panic recovered"` (carries a `stack`) |
 | dependency retries | `"msg":"searxng transient failure, retrying"` |
@@ -1043,6 +1221,12 @@ Useful greps:
 Levels are deliberate: 5xx logs at `ERROR`, other 4xx at `INFO`, and 401/404/429
 at `DEBUG` so scanners do not drown the log. `LOG_LEVEL=debug` also adds the
 file:line source of every line.
+
+Ranking questions do not need the log. "Did the GPU rank this request?" is
+answered by `X-Rerank-Engine`, `X-Rerank-Degraded` and `X-Rerank-Reason` (see
+[Ranking provenance](#ranking-provenance-x-rerank-)). "Is the GPU ordering
+actually better?" is answered by `debug_ranking`, which returns both top-3 lists
+for the same candidates (see [Ranking comparison](#ranking-comparison-debug_ranking)).
 
 ## Health model
 
