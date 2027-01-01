@@ -292,6 +292,9 @@ func (s *Server) serveIndexOnly(w http.ResponseWriter, r *http.Request, v *Valid
 	resp := SearchResponse{
 		Query: v.Query, Images: []any{}, Results: results,
 		ResponseTime: seconds(start), RequestID: RequestID(r.Context()),
+		// A local answer is still an answer to this caller's request, so it echoes
+		// the session like the discovery path does.
+		SessionID: v.SessionID,
 	}
 	if v.IncludeUsage {
 		resp.Usage = &Usage{Credits: credits}

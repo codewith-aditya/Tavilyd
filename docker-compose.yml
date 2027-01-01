@@ -233,6 +233,61 @@ services:
     mem_limit: 4g
     logging: *default-logging
 
+  # OpenAI-compatible chat gateway: opt-in with `docker compose --profile chat up -d`.
+  #
+  # It gives the model at UPSTREAM_BASE_URL three tools - search, news and crawl -
+  # answered by the api service above, and keeps every credential server-side. It is
+  # a separate image, a separate profile and a separate port, so the default stack
+  # is byte-for-byte what it was. Its own docs: docs/chat-proxy.md.
+  #
+  # Both UPSTREAM_* values come from the shell or the local .env; with the profile
+  # enabled and them unset, the container exits at startup with a message naming
+  # the variable to set (the file cannot use ${VAR:?} because compose interpolates
+  # every service, active profile or not).
+  chatproxy:
+    profiles: ["chat"]
+    build:
+      context: .
+      dockerfile: Dockerfile.chatproxy
+      args:
+        VERSION: "${TAVILYD_VERSION:-1.2.0}"
+    image: tavilyd-chatproxy:${TAVILYD_VERSION:-1.2.0}
+    restart: unless-stopped
+    environment:
+      CHATPROXY_ADDR: ":8091"
+      TAVILYD_URL: "http://api:8080"
+      TAVILYD_API_KEY: "${API_KEY:-}"
+      UPSTREAM_BASE_URL: "${UPSTREAM_BASE_URL:-}"
+      UPSTREAM_MODEL: "${UPSTREAM_MODEL:-}"
+      UPSTREAM_API_KEY: "${UPSTREAM_API_KEY:-}"
+      CHATPROXY_AUTH_KEYS: "${CHATPROXY_AUTH_KEYS:-}"
+      CHATPROXY_MAX_ROUNDS: "${CHATPROXY_MAX_ROUNDS:-4}"
+      CHATPROXY_TIMEOUT: "${CHATPROXY_TIMEOUT:-120s}"
+      CHATPROXY_TOOL_TIMEOUT: "${CHATPROXY_TOOL_TIMEOUT:-60s}"
+    ports:
+      # The only published chat port; nothing else in the stack talks to it.
+      - "${CHATPROXY_PUBLISH_PORT:-8091}:8091"
+    depends_on:
+      api:
+        condition: service_healthy
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD", "/chatproxy", "-healthcheck"]
+      interval: 20s
+      timeout: 4s
+      retries: 5
+      start_period: 5s
+    mem_limit: 256m
+    logging: *default-logging
+
   # Front door. Load-balances across every `api` replica; see deploy/nginx for the
   # configuration and docs/SCALING.md for what is shared and what is not.
   edge:

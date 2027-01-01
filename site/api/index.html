@@ -22,10 +22,10 @@
 <main><section style="padding:150px 0 56px"><div class="container">
 <div class="eyebrow">API reference</div><h1 style="max-width:920px">Same shapes. <span class="accent">Your base URL.</span></h1>
 <p class="lead" style="margin-top:20px">Tavily-compatible JSON with <span class="mono">Authorization: Bearer &lt;API_KEY&gt;</span>. The Exa facade accepts <span class="mono">x-api-key</span> too. Local base URL: <span class="mono">http://localhost:8080</span>.</p>
-<div class="toc"><a href="#search">/search</a><a href="#extract">/extract</a><a href="#exa">/exa/*</a><a href="#snapshots">/snapshots</a><a href="#screenshot">/screenshot</a><a href="#index">/index</a><a href="#research">/research</a><a href="#usage">/usage</a></div>
+<div class="toc"><a href="#search">/search</a><a href="#news">/news</a><a href="#extract">/extract</a><a href="#exa">/exa/*</a><a href="#snapshots">/snapshots</a><a href="#screenshot">/screenshot</a><a href="#index">/index</a><a href="#research">/research</a><a href="#usage">/usage</a></div>
 </div></section>
 <section style="padding-top:0"><div class="container">
-<div class="note" style="margin-bottom:28px"><b>Auth:</b> send the key in the header, never in a URL. The legacy body <span class="mono">api_key</span> is accepted; health endpoints need no key. Rate limit is per key (default 600 RPM, burst 20); quota exhaustion returns 402.</div>
+<div class="note" style="margin-bottom:28px"><b>Session:</b> send an optional opaque <span class="mono">session_id</span> or <span class="mono">X-Session-Id</span> on search/news/crawl/map/research; it is echoed back for grouping and audit, never used as a cache key. <b>Auth:</b> send the key in the header, never in a URL. The legacy body <span class="mono">api_key</span> is accepted; health endpoints need no key. Rate limit is per key (default 600 RPM, burst 20); quota exhaustion returns 402.</div>
 <div class="grid2">
 <div class="bezel" id="search" data-reveal><div class="in endpoint"><div class="endpoint-head"><span class="method">POST</span><span class="path">/search</span></div><p>Web search + extracted, chunked and reranked content. <span class="mono">stream</span>, <span class="mono">search_depth:"snapshot"</span>, <span class="mono">index_only</span>, and the admin-only <span class="mono">debug_ranking</span>.</p><div class="code-wrap"><button class="btn btn-ghost h28 copy" type="button" data-copy>Copy</button><pre class="code-block"><code>curl -sS -X POST "$BASE_URL/search" \
   -H "Authorization: Bearer &lt;API_KEY&gt;" \
@@ -33,6 +33,11 @@
   -d '{"query":"kubernetes readiness probe",
        "search_depth":"basic",
        "max_results":5}' </code></pre></div></div></div>
+<div class="bezel" id="news" data-reveal style="--d:.03s"><div class="in endpoint"><div class="endpoint-head"><span class="method">POST</span><span class="path">/news</span></div><p>The <span class="mono">/search</span> pipeline with the news intent forced: provider <span class="mono">categories=news</span>, published dates on, <span class="mono">days</span> mapped to a time range. Same body, cache, accounting and response as search. Optional <span class="mono">session_id</span> / <span class="mono">X-Session-Id</span> is echoed back and never affects the cache key.</p><div class="code-wrap"><button class="btn btn-ghost h28 copy" type="button" data-copy>Copy</button><pre class="code-block"><code>curl -sS -X POST "$BASE_URL/news" 
+  -H "Authorization: Bearer &lt;API_KEY&gt;" 
+  -H "X-Session-Id: run-2026-01-02" 
+  -H "Content-Type: application/json" 
+  -d '{"query":"kubernetes readiness probe","max_results":5,"days":7}'</code></pre></div></div></div>
 <div class="bezel" id="extract" data-reveal style="--d:.06s"><div class="in endpoint"><div class="endpoint-head"><span class="method">POST</span><span class="path">/extract</span></div><p>Cleaned markdown, text or schema-shaped JSON for up to 20 URLs. PDFs are parsed page by page; <span class="mono">extract_depth:"snapshot"</span> reads only pages cached on or before a date.</p><div class="code-wrap"><button class="btn btn-ghost h28 copy" type="button" data-copy>Copy</button><pre class="code-block"><code>curl -sS -X POST "$BASE_URL/extract" \
   -H "Authorization: Bearer &lt;API_KEY&gt;" \
   -H "Content-Type: application/json" \

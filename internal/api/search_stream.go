@@ -228,6 +228,9 @@ func (s *Server) streamResponse(
 		Results:      results,
 		ResponseTime: seconds(start),
 		RequestID:    RequestID(r.Context()),
+		// The same echo the JSON path makes, so a streamed search is joinable to
+		// the caller's run on both transports.
+		SessionID: v.SessionID,
 	}
 	if payload.Answer != "" {
 		answer := payload.Answer

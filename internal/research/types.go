@@ -185,6 +185,11 @@ type Job struct {
 	LLMCalls       int             `json:"llm_calls,omitempty"`
 	PagesRead      int             `json:"pages_read,omitempty"`
 	Tokens         int             `json:"tokens,omitempty"`
+
+	// SessionID is the caller's opaque session string, kept so that
+	// GET /research/{request_id} can echo it back long after the create request is
+	// gone. It is metadata: the manager never routes, schedules or keys on it.
+	SessionID string `json:"session_id,omitempty"`
 }
 
 // JobWriter applies a mutation to a job while the manager holds the lock that

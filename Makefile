@@ -3,11 +3,12 @@ GO            ?= go
 # 1.1.0-3-gabc1234, and -dirty says the working tree is not what the tag describes.
 VERSION       ?= $(shell git describe --tags --always --dirty 2>/dev/null | sed 's/^v//' || echo 0.0.0)
 BINARY        ?= bin/server
+CHATPROXY     ?= bin/chatproxy
 IMAGE         ?= tavilyd:$(VERSION)
 COMPOSE       ?= docker compose
 GOLANGCI      ?= golangci-lint
 
-.PHONY: all build run test test-race bench vet lint fmt tidy docker-build up down restart logs ps health search extract secret clean ci
+.PHONY: all build chatproxy run test test-race bench vet lint fmt tidy docker-build up down restart logs ps health search extract secret clean ci
 
 all: build
 
@@ -15,6 +16,11 @@ build:
 	CGO_ENABLED=0 $(GO) build -trimpath -buildvcs=false \
 		-ldflags "-s -w -X main.buildVersion=$(VERSION)" \
 		-o $(BINARY) ./cmd/server
+
+chatproxy:
+	CGO_ENABLED=0 $(GO) build -trimpath -buildvcs=false \
+		-ldflags "-s -w -X main.buildVersion=$(VERSION)" \
+		-o $(CHATPROXY) ./cmd/chatproxy
 
 run: build
 	./$(BINARY)

@@ -33,6 +33,11 @@ type MapRequest struct {
 	Timeout        *int     `json:"timeout"`
 	IncludeUsage   bool     `json:"include_usage"`
 	APIKey         string   `json:"api_key"`
+	// SessionID is the caller's optional opaque session string, echoed back as
+	// `session_id` and `X-Session-Id`. /crawl inherits it through the embedded
+	// request, so a crawl can be joined to the search that found the site. It is
+	// metadata only: no fetch, cache key or ordering depends on it. See session.go.
+	SessionID string `json:"session_id"`
 }
 
 // CrawlRequest is the POST /crawl body (map plus extraction options).
@@ -52,6 +57,8 @@ type MapResponse struct {
 	ResponseTime float64  `json:"response_time"`
 	Usage        *Usage   `json:"usage,omitempty"`
 	RequestID    string   `json:"request_id"`
+	// SessionID echoes the request's session_id when one was sent.
+	SessionID string `json:"session_id,omitempty"`
 }
 
 // CrawlResult is one crawled page.
@@ -69,6 +76,8 @@ type CrawlResponse struct {
 	ResponseTime float64       `json:"response_time"`
 	Usage        *Usage        `json:"usage,omitempty"`
 	RequestID    string        `json:"request_id"`
+	// SessionID echoes the request's session_id when one was sent.
+	SessionID string `json:"session_id,omitempty"`
 }
 
 func normalizeStartURL(raw string) (string, error) {
@@ -487,6 +496,12 @@ func (s *Server) HandleMap(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
+	sessionID, err := sessionIDFrom(r, req.SessionID)
+	if err != nil {
+		writeError(w, r, Errorf(http.StatusBadRequest, "%s", err.Error()))
+		return
+	}
+	writeSessionHeader(w, sessionID)
 	o, err := s.crawlOptions(&req)
 	if err != nil {
 		writeError(w, r, Errorf(http.StatusBadRequest, "%s", err.Error()))
@@ -505,7 +520,7 @@ func (s *Server) HandleMap(w http.ResponseWriter, r *http.Request) {
 	if results == nil {
 		results = []string{}
 	}
-	resp := MapResponse{BaseURL: req.URL, Results: results, ResponseTime: seconds(start), RequestID: RequestID(r.Context())}
+	resp := MapResponse{BaseURL: req.URL, Results: results, ResponseTime: seconds(start), RequestID: RequestID(r.Context()), SessionID: sessionID}
 	credits := (len(results) + 9) / 10
 	s.recordUsage(r.Context(), usage.Delta{Credits: int64(credits), TokensOut: int64(len(results))})
 	if req.IncludeUsage {
@@ -526,6 +541,12 @@ func (s *Server) HandleCrawl(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
+	sessionID, err := sessionIDFrom(r, req.SessionID)
+	if err != nil {
+		writeError(w, r, Errorf(http.StatusBadRequest, "%s", err.Error()))
+		return
+	}
+	writeSessionHeader(w, sessionID)
 	o, err := s.crawlOptions(&req.MapRequest)
 	if err != nil {
 		writeError(w, r, Errorf(http.StatusBadRequest, "%s", err.Error()))
@@ -596,7 +617,7 @@ func (s *Server) HandleCrawl(w http.ResponseWriter, r *http.Request) {
 	if results == nil {
 		results = []CrawlResult{}
 	}
-	resp := CrawlResponse{BaseURL: req.URL, Results: results, ResponseTime: seconds(start), RequestID: RequestID(r.Context())}
+	resp := CrawlResponse{BaseURL: req.URL, Results: results, ResponseTime: seconds(start), RequestID: RequestID(r.Context()), SessionID: sessionID}
 	credits := (len(results) + 9) / 10
 	var outChars int
 	for _, res := range results {

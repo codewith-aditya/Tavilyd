@@ -77,7 +77,9 @@ func validateResponseMethod(t *testing.T, doc *openapi3.T, method, path string, 
 			}
 		}
 	}
-	if path == "/search" {
+	// /news returns the same object /search does, so it needs the same
+	// normalisation of Tavily's known spec bug.
+	if path == "/search" || path == "/news" {
 		if m, ok := generic.(map[string]any); ok {
 			if v, exists := m["answer"]; !exists || v == nil {
 				m["answer"] = ""
@@ -105,6 +107,55 @@ func TestContractSearchAndExtract(t *testing.T) {
 	}
 	var ex ExtractResponse
 	validateResponse(t, doc, "/extract", er.status, er.body, &ex)
+}
+
+// POST /news answers the same SearchResponse object as POST /search, including the
+// optional session_id echo, and the spec's /news path validates it.
+func TestContractNews(t *testing.T) {
+	doc := loadSpec(t)
+	env := newTestEnv(t, nil)
+	res := env.post(t, "/news", map[string]any{
+		"query": "contract news", "max_results": 3, "include_usage": true, "session_id": "contract-run-1",
+	}, testKey)
+	if res.status != http.StatusOK {
+		t.Fatalf("news status %d: %s", res.status, res.body)
+	}
+	var sr SearchResponse
+	validateResponse(t, doc, "/news", res.status, res.body, &sr)
+	if sr.SessionID != "contract-run-1" {
+		t.Fatalf("session_id = %q, want the value that was sent", sr.SessionID)
+	}
+	// The same bytes must also satisfy the /search schema: one object, two routes.
+	validateResponse(t, doc, "/search", res.status, res.body, &SearchResponse{})
+}
+
+// /news must not grow a response schema of its own. Its 200 response and its
+// request body are references to the /search ones, so a future edit that forks
+// either shape fails here instead of shipping two subtly different contracts.
+func TestContractNewsReusesSearchSchemas(t *testing.T) {
+	doc := loadSpec(t)
+	searchPath := doc.Paths.Find("/search")
+	newsPath := doc.Paths.Find("/news")
+	if searchPath == nil || newsPath == nil || newsPath.Post == nil {
+		t.Fatal("the spec is missing /search or /news")
+	}
+	compare := func(what string, a, b *openapi3.Schema) {
+		t.Helper()
+		if a == nil || b == nil {
+			t.Fatalf("%s schema is missing", what)
+		}
+		left, _ := json.Marshal(a)
+		right, _ := json.Marshal(b)
+		if string(left) != string(right) {
+			t.Fatalf("%s differs between /search and /news:`nsearch: %s`nnews:   %s", what, left, right)
+		}
+	}
+	compare("response 200",
+		searchPath.Post.Responses.Status(http.StatusOK).Value.Content.Get("application/json").Schema.Value,
+		newsPath.Post.Responses.Status(http.StatusOK).Value.Content.Get("application/json").Schema.Value)
+	compare("request body",
+		searchPath.Post.RequestBody.Value.Content.Get("application/json").Schema.Value,
+		newsPath.Post.RequestBody.Value.Content.Get("application/json").Schema.Value)
 }
 
 func TestContractMap(t *testing.T) {

@@ -309,6 +309,93 @@ func (s *Server) cachedSearch(ctx context.Context, v *ValidatedSearch, timings *
 
 // HandleSearch implements POST /search.
 func (s *Server) HandleSearch(w http.ResponseWriter, r *http.Request) {
+	s.handleSearch(w, r, searchIntent{})
+}
+
+// HandleNews implements POST /news.
+//
+// /news is not a second pipeline: it is the /search handler with the news
+// intent, so auth, validation, caching, accounting, streaming, snapshots and the
+// response type are literally the same code. What the intent changes is what the
+// engines are asked for - the provider query carries categories=news - plus the
+// news-shaped defaults described on searchIntent.prepare.
+func (s *Server) HandleNews(w http.ResponseWriter, r *http.Request) {
+	s.handleSearch(w, r, searchIntent{topic: "news"})
+}
+
+// searchIntent is the endpoint-specific half of the shared search handler.
+//
+// Everything that makes /news different from /search belongs here, so a change to
+// the pipeline cannot make the two routes drift apart.
+type searchIntent struct {
+	// topic, when set, overrides the topic the caller sent. /news sets "news".
+	topic string
+}
+
+// newsDaysMax bounds `days` on the news intent. Ten years is far past any news
+// archive, and a bound keeps a typo ("days": 100000) from becoming a silently
+// unfiltered search.
+const newsDaysMax = 3650
+
+// newsTimeRange rounds a day window up to the smallest discovery time_range that
+// still contains it.
+//
+// The engines take time_range and not a day count, so `days` cannot be forwarded
+// as-is. Rounding *up* means the filter never drops a result the caller asked
+// for: days=3 becomes `week`, which is wider than asked, instead of `day`, which
+// would hide two days of coverage. A window longer than a year has no containing
+// range, and is left unset rather than narrowed to `year`.
+func newsTimeRange(days int) string {
+	switch {
+	case days <= 1:
+		return "day"
+	case days <= 7:
+		return "week"
+	case days <= 31:
+		return "month"
+	case days <= 365:
+		return "year"
+	default:
+		return ""
+	}
+}
+
+// prepare applies the intent to an already validated request.
+//
+// The news topic gets two defaults that /search with topic=news gets as well, so
+// the two spellings of the same intent behave identically (and share one cache
+// entry):
+//
+//   - `include_published_date` is on. Tavily documents it as automatically
+//     enabled for the news topic and the pipeline already attaches the date for
+//     that topic; recording the flag keeps the normalized request honest and puts
+//     it in the cache key where it belongs.
+//   - `days` becomes a time_range, but only when the caller gave no window of its
+//     own. An explicit time_range, start_date or end_date always wins.
+func (o searchIntent) prepare(v *ValidatedSearch, req *SearchRequest) error {
+	if o.topic != "" {
+		v.Topic = o.topic
+	}
+	if v.Topic != "news" {
+		return nil
+	}
+	v.IncludePublishedDate = true
+	if req.Days == nil {
+		return nil
+	}
+	days := *req.Days
+	if days < 1 || days > newsDaysMax {
+		return Errorf(http.StatusBadRequest, "days must be between 1 and %d", newsDaysMax)
+	}
+	if v.TimeRange != "" || v.StartDate != "" || v.EndDate != "" {
+		return nil
+	}
+	v.TimeRange = newsTimeRange(days)
+	return nil
+}
+
+// handleSearch implements POST /search and POST /news.
+func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request, intent searchIntent) {
 	start := time.Now()
 	timings := observability.NewTimings()
 
@@ -327,11 +414,27 @@ func (s *Server) HandleSearch(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	// The session id may arrive in the body or in the X-Session-Id header. It is
+	// resolved before Validate so the validated request carries one value, and
+	// after authenticate so a bad credential is still a 401 rather than a 400.
+	sessionID, err := sessionIDFrom(r, req.SessionID)
+	if err != nil {
+		s.fail(w, r, Errorf(http.StatusBadRequest, "%s", err.Error()))
+		return
+	}
+	req.SessionID = sessionID
 	v, err := req.Validate()
 	if err != nil {
 		s.fail(w, r, Errorf(http.StatusBadRequest, "%s", err.Error()))
 		return
 	}
+	if err := intent.prepare(v, &req); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	// From here on the response carries the caller's session, including the error
+	// paths, so a failed request is still joinable to its run.
+	writeSessionHeader(w, v.SessionID)
 	if v.DebugRanking && !adminDebug {
 		s.fail(w, r, Errorf(http.StatusForbidden,
 			"debug_ranking requires the administrative credential (ADMIN_KEY)"))
@@ -478,6 +581,9 @@ func (s *Server) HandleSearch(w http.ResponseWriter, r *http.Request) {
 		ResponseTime: seconds(start), RequestID: RequestID(r.Context()), Diagnostics: payload.Diagnostics,
 		SnapshotID: v.SnapshotID, SnapshotUID: snapshotUID,
 		RankingCompare: payload.RankingCompare,
+		// The session is per request, not per cached payload: it is read here so a
+		// cache hit echoes the caller's own id, never the one that filled the entry.
+		SessionID: v.SessionID,
 	}
 	if payload.Answer != "" {
 		answer := payload.Answer
@@ -694,13 +800,21 @@ func (s *Server) runSearch(ctx context.Context, v *ValidatedSearch, t *observabi
 	if v.SearchDepth == "fast" || v.SearchDepth == "ultra-fast" {
 		safeSearch = false
 	}
+	// The configured SEARCH_ENGINES list is a general-web set. Sending it with
+	// categories=news intersects it with the news engines and can produce zero
+	// results even when SearXNG has news engines available, so let SearXNG choose
+	// its news defaults for that category.
+	engineList := s.pickEngines(time.Now())
+	if category == "news" {
+		engineList = nil
+	}
 	sq := search.Query{
 		Query:      search.BuildQuery(v.Query, v.IncludeDomains),
 		Categories: category,
 		TimeRange:  v.TimeRange,
 		Language:   search.NormalizeLanguage(v.Language, v.Country),
 		SafeSearch: safeSearch,
-		EngineList: s.pickEngines(time.Now()),
+		EngineList: engineList,
 	}
 	// fast/ultra-fast prioritise latency: use the direct instance first and the
 	// proxied instance only as fallback. basic/advanced keep proxy-first quality.

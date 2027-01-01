@@ -401,6 +401,11 @@
                     "type": "boolean",
                     "description": "Whether to filter out adult or unsafe content from results. Not supported for `fast` or `ultra-fast` search depths.",
                     "default": false
+                  },
+                  "session_id": {
+                    "type": "string",
+                    "description": "tavilyd extension. An optional opaque client string, at most 128 characters of `[A-Za-z0-9._:-]`, that the response echoes as `session_id` and `X-Session-Id` so a caller can group its own requests (per run, per tenant, per audit trail). Metadata only: it is not part of the cache key, never reaches the search provider, and does not change the result order or the credit cost. Values containing whitespace, control characters or something that looks like personal data (an email, or a run of nine or more digits such as a phone or account number) are rejected with `400`.",
+                    "example": "run-2026-01-02:node-7"
                   }
                 },
                 "required": [
@@ -682,6 +687,81 @@
           }
         },
         "operationId": "search"
+      }
+    },
+    "/news": {
+      "post": {
+        "summary": "News search: POST /search with the news topic forced",
+        "description": "tavilyd extension to Tavily's public API, documented here so it is machine-checkable. The endpoint runs the POST /search handler with the news intent: the same authentication, body, validation, cache, accounting and response object. The news topic is forced, so the provider query carries categories=news whatever `topic` the caller sends; `include_published_date` is always on for the news topic; and `days` is honoured by rounding it up to the smallest time_range that contains the window unless the caller gave time_range, start_date or end_date. Both the request and the response schemas are references to the POST /search schemas: /news returns the same SearchResponse object and there is no second response type.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "description": "The POST /search body. `topic` is accepted and overridden with `news`.",
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/paths/~1search/post/requestBody/content/application~1json/schema"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "News results returned successfully. Same object as POST /search.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/paths/~1search/post/responses/200/content/application~1json/schema"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request - Your request is invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "detail": {
+                    "error": "query is required"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized - Your API key is wrong or missing.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "detail": {
+                    "error": "Unauthorized: missing or invalid API key"
+                  }
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too Many Requests.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "operationId": "news"
       }
     },
     "/extract": {

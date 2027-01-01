@@ -34,7 +34,7 @@ flowchart TB
     sites["target websites"]
     proxy["rotating proxy pool"]
 
-    client -->|"POST /search /extract /map /crawl /research"| auth
+    client -->|"POST /search /news /extract /map /crawl /research"| auth
     auth --> cache
     cache --> search
     search --> searxng
@@ -168,6 +168,7 @@ cancels the job, so a dead peer cannot pin a worker.
 
 | endpoint | implementation |
 |---|---|
+| `POST /news` | the `/search` handler with the news intent (`searchIntent{topic: "news"}`): same cache, accounting and `SearchResponse`, provider query forced to `categories=news`; nothing else is forked |
 | `POST /extract` | same fetcher, per-request timeout ceiling, optional query reranking |
 | `POST /exa/search` | Exa request/response shape mapped onto the local search pipeline |
 | `POST /exa/contents` | Exa content request mapped onto the local extractor |

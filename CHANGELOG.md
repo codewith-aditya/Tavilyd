@@ -8,6 +8,22 @@ tag this repository was cut from.
 
 ### Added
 
+- **OpenAI-compatible chat gateway (`cmd/chatproxy`).** A new, standard-library
+  binary that serves `POST /v1/chat/completions` (plus `/chat/completions`,
+  `GET /v1/models` and `/healthz`) against any OpenAI-compatible model server and
+  injects exactly three local tools - `search`, `news`, `crawl` - answered by the
+  tavilyd API. Tool calls are executed and looped up to `CHATPROXY_MAX_ROUNDS`
+  (then a `tool_choice: "none"` round forces an answer); streaming forwards text
+  deltas as they arrive while intercepting only the gateway tools; the client's
+  own tools and `tool_choice` are preserved and a client-owned call is always
+  handed back. `session_id` (body or `X-Session-Id`) is generated when absent,
+  echoed in `X-Session-Id` and sent with every tool call. Gateway auth
+  (`CHATPROXY_AUTH_KEYS`), request/response size caps and OpenAI-shaped errors
+  are built in; the upstream key is never logged, never returned and redacted
+  out of upstream error text. The news tool falls back to `/search` with
+  `topic=news` until a `/news` route ships. Ships as `Dockerfile.chatproxy`, a
+  `chat` compose profile and `make chatproxy`; `docs/chat-proxy.md` documents the
+  loop, the limits and the error codes.
 - **Two-container minimal profile.** `docker-compose.minimal.yml` serves BM25-only
   search with just `api` + `searxng`: no Redis, no GPU reranker, no Chromium, no
   edge. `RERANK_PROVIDER=none` builds no TEI client at all, the cache falls back to
@@ -52,6 +68,36 @@ tag this repository was cut from.
 - Scope is stated, not faked: extracting a snapshot (`extract_depth: "snapshot"`) is
   a date-bounded view of the page cache rather than a captured record, so it carries
   no UID. A `snap_...` value in an audit trail always names a captured search.
+- **`POST /news`.** A dedicated news endpoint that is not a second pipeline:
+  `HandleSearch` was factored into one handler plus a small `searchIntent`, and
+  `/news` runs it with `topic` forced to `news`, so the provider query carries
+  `categories=news` whatever the body says. Same authentication, same body fields,
+  same cache, same credit accounting, same `SearchResponse` object - and therefore
+  the same cache entry as `POST /search` with `topic: "news"`, which is asserted by
+  test. The news intent also turns `include_published_date` on (Tavily documents it
+  as automatic for the news topic, and the pipeline already attached the date) and
+  honours `days` by rounding it **up** to the smallest containing `time_range`
+  (1 -> `day`, 2-7 -> `week`, 8-31 -> `month`, 32-365 -> `year`, more than a year ->
+  no filter, bounded to 1-3650). An explicit `time_range`/`start_date`/`end_date`
+  always wins over `days`.
+- **`session_id`, a stable opaque client session.** `POST /search`, `/news`,
+  `/crawl`, `/map` and `POST /research` accept an optional opaque string (max 128
+  chars of `[A-Za-z0-9._:-]`) either as the `session_id` body field or as the
+  `X-Session-Id` request header - the header Tavily already documents for
+  `/feedback`, so an SDK that sets it needs no change. The value is echoed as
+  `session_id` (omitempty) and `X-Session-Id` on the response, including the error
+  paths that run after validation and an idempotent replay
+  (`X-Session-Id` joined the replayed headers). It is metadata only: it is not part
+  of the search cache key, so two identical queries that differ only in session id
+  share one cached payload and one credit, and the cache hit echoes the session of
+  the request that read it; it never reaches SearXNG (the discovery query is built
+  from the validated parameters), never changes ranking or ordering, and is never
+  written to a cache key. Research persists it on the job, so
+  `GET /research/{request_id}` returns it minutes after the create. Values with
+  whitespace, control characters, other punctuation or non-ASCII bytes are a `400`,
+  as are values that look like personal data (no letter at all: `4155550123`,
+  `123-45-6789`, `10.0.0.1`) or contain nine or more consecutive digits; a body
+  value and a header value on the same request must agree.
 
 
 ### Compatibility
@@ -59,6 +105,16 @@ tag this repository was cut from.
 - The date key `snap:<YYYYMMDD>:<key>` is unchanged, so a capture made before this
   release replays with a `200` and no `snapshot_uid`. Nothing has to be migrated and
   no client has to change.
+- `POST /news` and `session_id` are additions: an existing client sends neither and
+  sees no change (`session_id` is omitted from the body and unset in the headers
+  when absent). One cache-key consequence is worth knowing: `/search` with
+  `topic: "news"` now normalizes `include_published_date` to `true`, because the
+  payload already carried the dates for that topic, so those entries are recomputed
+  once after the upgrade; for the same reason a news snapshot captured before this
+  release *without* an explicit `include_published_date: true` answers `404` on
+  replay (capture it again for that date), while a snapshot of any other topic keeps
+  replaying unchanged. `days` used to be accepted and ignored; on the news topic it
+  now narrows the provider query, and on a general search it is still ignored.
 
 ## 1.2.0 — 2026-12-29
 

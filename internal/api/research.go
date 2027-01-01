@@ -34,6 +34,11 @@ type ResearchRequest struct {
 	// loop and reports why in browse_fallback.
 	Browse bool   `json:"browse"`
 	APIKey string `json:"api_key"`
+	// SessionID is the caller's optional opaque session string. Unlike the other
+	// endpoints it is not only echoed: it is stored on the job and returned by
+	// GET /research/{request_id}, because a research job outlives the request that
+	// created it and is read minutes later. See session.go.
+	SessionID string `json:"session_id"`
 }
 
 func (r *ResearchRequest) validate() error {
@@ -127,6 +132,15 @@ func (s *Server) HandleResearchCreate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
+	// A malformed session id is a syntax error like any other, so it is a 400
+	// rather than the 422 the semantic limits above use. It is checked before any
+	// work happens: no job, no credit, no queue slot.
+	sessionID, err := sessionIDFrom(r, req.SessionID)
+	if err != nil {
+		writeError(w, r, Errorf(http.StatusBadRequest, "%s", err.Error()))
+		return
+	}
+	writeSessionHeader(w, sessionID)
 	if s.blockPII(w, r, req.Input, "Input") {
 		return
 	}
@@ -166,6 +180,7 @@ func (s *Server) HandleResearchCreate(w http.ResponseWriter, r *http.Request) {
 		ExcludeDomains: req.ExcludeDomains,
 		Browse:         req.Browse,
 		Key:            APIKeyFromContext(r.Context()),
+		SessionID:      sessionID,
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), s.cfg.RequestDeadline)
 	defer cancel()
@@ -190,6 +205,9 @@ func (s *Server) HandleResearchCreate(w http.ResponseWriter, r *http.Request) {
 		// and a client that never sends it should not start seeing it.
 		if req.Browse {
 			body["browse"] = true
+		}
+		if sessionID != "" {
+			body["session_id"] = sessionID
 		}
 		writeJSON(w, s.cfg.ResearchCreateStatus, body)
 		return
@@ -291,6 +309,12 @@ func (s *Server) HandleResearchGet(w http.ResponseWriter, r *http.Request) {
 	}
 	resp := map[string]any{
 		"request_id": job.ID, "created_at": job.CreatedAt, "status": job.Status, "model": job.Model,
+	}
+	// The job remembers the caller's session, so a poll minutes later can still be
+	// joined to the run that created it.
+	if job.SessionID != "" {
+		resp["session_id"] = job.SessionID
+		writeSessionHeader(w, job.SessionID)
 	}
 	// What the job asked the browser to do and what it got: a caller that sent
 	// browse: true can tell "no browser here" from "the pages were refused".

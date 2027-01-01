@@ -381,6 +381,8 @@ Key fields:
 | `chunks_per_source` | 1–3, default 3 |
 | `index_only` | answer from the local mini-index instead of discovery; empty is a normal `200`, `X-Search-Source: index` (or `disabled` when `INDEX_ENABLED=off`); never falls back — see [docs/index.md](docs/index.md) |
 | `debug_ranking` | `true` adds `ranking_compare` (GPU vs BM25 top-3 on the same candidates) to the response; **requires** the admin credential and one extra GPU pass — see [Ranking comparison](#ranking-comparison-debug_ranking) |
+| `days` | recency window in days; honoured for the **news** topic (see [`/news`](#news)), ignored otherwise |
+| `session_id` | optional opaque client id, echoed as `session_id` and `X-Session-Id`; see [Session correlation](#session-correlation-session_id) |
 
 Response shape:
 
@@ -537,6 +539,104 @@ Notes:
 - A stream cannot carry the `X-Rerank-*` headers (its status line is written
   before ranking runs), so the `done` event carries the same object as `rerank`,
   and a `debug_ranking` stream carries `ranking_compare` inside `response`.
+
+## `/news`
+
+```bash
+curl -sS -X POST http://localhost:8080/news \
+  -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer $KEY" \
+  -d '{"query": "central bank decision", "max_results": 5, "days": 3}' | python3 -m json.tool
+```
+
+`POST /news` is `POST /search` with the news intent. It is the same handler, so
+everything `/search` documents above applies unchanged: the same authentication,
+the same body fields, the same validation, the same cache, the same credit
+accounting, `stream: true`, `search_depth: snapshot`, `index_only`, the
+`X-Rerank-*` headers — and the same **`SearchResponse`** object, described once in
+this document rather than twice.
+
+Three things are different, and only these three:
+
+| | `/search` | `/news` |
+|---|---|---|
+| provider query | `categories=general` unless `topic` says otherwise | `categories=news` **always**, whatever `topic` the body carries |
+| `include_published_date` | as sent | always on (Tavily documents it as automatically enabled for the news topic; the pipeline attaches the date for that topic anyway, and the flag now says so in the normalized request) |
+| `days` | ignored | rounds **up** to the smallest `time_range` that contains the window: 1 → `day`, 2–7 → `week`, 8–31 → `month`, 32–365 → `year`; more than a year sends no `time_range` at all rather than narrowing the window |
+
+`days` is bounded to 1–3650 on the news topic (`400` otherwise). An explicit
+`time_range`, `start_date` or `end_date` always wins over `days`, and a window
+longer than a year is left unbounded instead of being rounded down to `year`,
+which would silently drop most of it.
+
+Because the news intent is part of the normalized request, these two calls are the
+same cache entry, and the second one is answered from the payload the first one
+filled:
+
+```bash
+curl -sS -X POST localhost:8080/news   -d '{"query":"central bank decision","max_results":5}'
+curl -sS -X POST localhost:8080/search -d '{"query":"central bank decision","max_results":5,"topic":"news"}'
+```
+
+The news topic is also what makes the published date appear in each result, so a
+news result is sortable by recency without a second request.
+
+## Session correlation (`session_id`)
+
+`session_id` is an optional opaque string a client attaches to a request so it can
+group the server's answers into its own run: one agent trajectory, one tenant, one
+audit trail. It is metadata, not a request parameter.
+
+```bash
+curl -sS -i -X POST localhost:8080/news \
+  -H "Authorization: Bearer $KEY" \
+  -H 'Content-Type: application/json' \
+  -H 'X-Session-Id: run-2026-01-02:node-7' \
+  -d '{"query":"central bank decision","max_results":3}'
+```
+
+```
+X-Session-Id: run-2026-01-02:node-7
+...
+{"query":"central bank decision", ..., "session_id":"run-2026-01-02:node-7", ...}
+```
+
+| where | how it is accepted | how it comes back |
+|---|---|---|
+| `POST /search`, `POST /news` | `session_id` in the body, or the `X-Session-Id` request header | body `session_id` + `X-Session-Id` header |
+| `POST /crawl`, `POST /map` | same | body `session_id` + `X-Session-Id` header |
+| `POST /research` | same | body `session_id` + `X-Session-Id` header, and stored on the job |
+| `GET /research/{request_id}` | — | the stored `session_id` + `X-Session-Id` header, minutes after the create |
+| `POST /feedback` | `session_id` (the value you sent here) | — |
+
+Rules:
+
+- **Opaque**: up to 128 characters from `[A-Za-z0-9._:-]`. Control characters,
+  whitespace, other punctuation and non-ASCII bytes are a `400`, because the value
+  is echoed into a response header and, for an operator who chooses to, a log line.
+- **No personal data**: a value with no letter at all (`4155550123`, `4111111111111111`,
+  `123-45-6789`, `10.0.0.1`) or one containing nine or more consecutive digits
+  (`user-4155550123`) is refused with `400`. A session id is a handle for a run, not
+  a place to park a phone number or an account id.
+- **One value per request**: body and header may both be sent, but they must agree;
+  two different values are a `400` instead of a silent choice.
+- **Never forwarded**: the discovery query is built from the validated search
+  parameters, so the session id cannot reach SearXNG, the reranker, the LLM prompt
+  or a cache key.
+- **No effect on results**: it is not part of the search cache key (two identical
+  queries that differ only in `session_id` share one cached payload and one credit),
+  and it never changes ranking, ordering or the credit cost. A cache hit echoes the
+  session of the request that read it, not the one that filled the entry.
+- **Replayed faithfully**: an `Idempotency-Key` retry replays `X-Session-Id` along
+  with the rest of the response.
+- An absent session id leaves the `session_id` field out of the JSON body and the
+  header unset, so a client that never sends one sees no change.
+
+Tavily's own `/feedback` endpoint documents `X-Session-Id` as the header carrying
+the value it calls `session_id`, so a client that already sends it needs no change
+here, and the same string can attach feedback to a whole session. We accept the
+body field as well, because a JSON-only client should not have to set a header to
+be joinable.
 
 ## Local index (`INDEX_ENABLED`)
 
@@ -1048,6 +1148,11 @@ text per page, `BROWSE_ALLOWED_HOSTS` (empty means the seed page's host) and
 `/research` runs the search/extract loop unchanged. The runtime, including what
 it refuses and why, is in [docs/browse.md](docs/browse.md).
 
+A create may carry `session_id` (body field or `X-Session-Id` header). Unlike the
+search family it is not only echoed: it is stored on the job, so
+`GET /research/{id}` returns it minutes later and a poll can be joined to the run
+that started it. See [Session correlation](#session-correlation-session_id).
+
 Both calls need a key, and a job is readable only by the key that created it —
 any other key gets `404` so an id cannot be probed. Streams clear the server's
 absolute write deadline for their own connection and heartbeat every 15 s, which
@@ -1219,6 +1324,12 @@ Useful greps:
 | crashed handlers | `"msg":"panic recovered"` (carries a `stack`) |
 | dependency retries | `"msg":"searxng transient failure, retrying"` |
 
+A client-side run is joined with `X-Session-Id` instead: the value the caller sent
+as `session_id` (or in that header) comes back on every response of that request,
+including the error paths that run after validation, so one run can be collected
+without the caller having stored every `request_id`. The server does not log it by
+default — it is the caller's identifier, not ours.
+
 Levels are deliberate: 5xx logs at `ERROR`, other 4xx at `INFO`, and 401/404/429
 at `DEBUG` so scanners do not drown the log. `LOG_LEVEL=debug` also adds the
 file:line source of every line.
@@ -1265,6 +1376,53 @@ and returns Tavily's response envelope.
 **h2c** — the server supports HTTP/2 cleartext (prior knowledge). Plain HTTP/1.1
 works for all clients.
 
+## Chat proxy (`cmd/chatproxy`)
+
+`cmd/chatproxy` is a separate binary that turns the search API into an
+OpenAI-compatible chat endpoint. Any OpenAI client can point at it; the model it
+reaches gets three tools - `search`, `news` and `crawl` - answered by the local
+tavilyd, and the proxy runs the tool loop until the model answers.
+
+```bash
+make chatproxy
+UPSTREAM_BASE_URL=http://model:8000/v1 UPSTREAM_MODEL=Qwen4 \
+TAVILYD_URL=http://localhost:8080 TAVILYD_API_KEY=$API_KEY \
+  ./bin/chatproxy
+
+curl -s localhost:8091/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"messages":[{"role":"user","content":"What changed in Go 1.27? Cite the source."}]}'
+```
+
+| Route | Purpose |
+|---|---|
+| `POST /v1/chat/completions`, `/chat/completions` | The tool loop, streaming or not |
+| `GET /v1/models`, `/models` | The configured model |
+| `GET /healthz` | Probe: status, model, tools, limits; no credential |
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `UPSTREAM_BASE_URL` | - (required) | OpenAI-compatible base ending in `/v1` |
+| `UPSTREAM_MODEL` | - (required) | Model name sent upstream |
+| `UPSTREAM_API_KEY` | empty | Server-side upstream credential; never logged or returned |
+| `TAVILYD_URL` / `TAVILYD_API_KEY` | `http://127.0.0.1:8000` / empty | Local API and its bearer token |
+| `CHATPROXY_ADDR` | `:8091` | Listen address |
+| `CHATPROXY_AUTH_KEYS` | empty | Comma-separated gateway keys (empty = open) |
+| `CHATPROXY_MAX_ROUNDS` | `4` | Tool rounds before a forced final answer |
+| `CHATPROXY_TIMEOUT` / `CHATPROXY_TOOL_TIMEOUT` | `120s` / `60s` | Whole request / one tool call |
+| `CHATPROXY_MAX_BODY_BYTES` / `CHATPROXY_MAX_UPSTREAM_BYTES` | 8 MiB / 32 MiB | Size caps |
+| `CHATPROXY_MAX_TOOL_RESULT_BYTES` | 24576 | How much JSON one tool result may hand the model |
+
+Notable behaviour: the final answer is passed through byte for byte (unknown
+upstream fields survive), streaming forwards text deltas the moment they arrive
+and never leaks an intercepted tool call to the client, `session_id` (body or
+`X-Session-Id`) is echoed and sent with every tool call, and gateway auth is
+separate from the upstream and tavilyd credentials. `/news` falls back to
+`/search` with `topic=news` while a deployment has no `/news` route.
+
+Full reference - loop semantics, mixed client tools, error codes, the compose
+profile and the limits: [docs/chat-proxy.md](docs/chat-proxy.md).
+
 ## Deployment
 
 ```bash
@@ -1287,6 +1445,14 @@ short: all documented request fields are accepted, unknown fields are ignored,
 results); approximated features degrade rather than erroring. The Exa facade
 returns `costDollars.total=0` and caps `numResults` at 20. Contract tests validate responses against Tavily's OpenAPI schema in
 `internal/api/contract_test.go`.
+
+The vendored spec at `internal/api/testdata/tavily-openapi.json` carries two
+tavilyd extensions on top of Tavily's published document: an additive `/news` path
+whose request body and 200 response are `$ref`s to the `/search` schemas (so the
+endpoint cannot drift into a second contract), and the optional `session_id`
+property on the `/search` request and response. Both are marked in their
+descriptions, and `TestContractNewsReusesSearchSchemas` fails if either one is
+forked.
 
 ## Contributing and license
 

@@ -6,6 +6,10 @@ import "net/http"
 func (s *Server) Router() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /search", s.HandleSearch)
+	// /news is the /search handler with the news intent: the same body, cache,
+	// accounting and response type, so it is mounted as a sibling rather than
+	// behind a second pipeline. See handleSearch and searchIntent.
+	mux.HandleFunc("POST /news", s.HandleNews)
 	mux.HandleFunc("POST /extract", s.HandleExtract)
 	mux.HandleFunc("POST /screenshot", s.HandleScreenshot)
 	mux.HandleFunc("POST /exa/search", s.HandleExaSearch)

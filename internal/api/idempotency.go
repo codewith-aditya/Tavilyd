@@ -58,6 +58,9 @@ var replayableHeaders = []string{
 	"X-Credits-Limit",
 	"X-Credits-Used",
 	"X-Credits-Remaining",
+	// A retry carries the same session_id as the request it repeats, so replaying
+	// the echo keeps a replayed response honest about the run it belongs to.
+	"X-Session-Id",
 }
 
 // isAdminSurfacePath reports whether p belongs to the administrative API, whose

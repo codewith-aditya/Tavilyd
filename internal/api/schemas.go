@@ -159,6 +159,11 @@ type SearchRequest struct {
 	// GPU pass, never changes the returned order, and is only accepted with the
 	// administrative credential (ADMIN_KEY).
 	DebugRanking bool `json:"debug_ranking"`
+	// SessionID is an optional opaque client string (max 128 chars, [A-Za-z0-9._:-])
+	// the response echoes as session_id and X-Session-Id so a caller can join this
+	// request to its own run. It is metadata: it is not part of the cache key,
+	// never reaches discovery and never changes the order. See session.go.
+	SessionID string `json:"session_id"`
 }
 
 // ValidatedSearch is the normalized, validated request used by the pipeline.
@@ -193,6 +198,7 @@ type ValidatedSearch struct {
 	SnapshotID               string
 	IndexOnly                bool
 	DebugRanking             bool
+	SessionID                string
 }
 
 // Validate enforces Tavily's documented limits.
@@ -203,6 +209,10 @@ func (r *SearchRequest) Validate() (*ValidatedSearch, error) {
 	}
 	if len([]rune(q)) > 400 {
 		return nil, fmt.Errorf("query must be at most 400 characters")
+	}
+	sessionID, err := validateSessionID(r.SessionID)
+	if err != nil {
+		return nil, err
 	}
 	depth := strings.ToLower(strings.TrimSpace(r.SearchDepth))
 	if depth == "" {
@@ -330,7 +340,7 @@ func (r *SearchRequest) Validate() (*ValidatedSearch, error) {
 		Country: country, Language: language, FilterByLanguage: r.FilterByLanguage,
 		AutoParameters: r.AutoParameters, ExactMatch: r.ExactMatch, IncludeUsage: r.IncludeUsage,
 		SafeSearch: r.SafeSearch, Stream: r.Stream, SnapshotID: r.SnapshotID,
-		IndexOnly: r.IndexOnly, DebugRanking: r.DebugRanking,
+		IndexOnly: r.IndexOnly, DebugRanking: r.DebugRanking, SessionID: sessionID,
 	}, nil
 }
 
@@ -515,6 +525,11 @@ type SearchResponse struct {
 	ResponseTime   float64            `json:"response_time"`
 	RequestID      string             `json:"request_id"`
 	SnapshotID     string             `json:"snapshot_id,omitempty"`
+	// SessionID echoes the request's session_id when the caller sent one. It is
+	// per-request metadata for the caller's own grouping: it is never part of the
+	// cached payload, so a cache hit reports the session of the request that read
+	// it rather than the one that filled the entry.
+	SessionID string `json:"session_id,omitempty"`
 	// RankingCompare is present only when the caller asked for debug_ranking
 	// with the administrative credential. It is diagnostic: it never changes
 	// Results, and it is absent from every other response.
