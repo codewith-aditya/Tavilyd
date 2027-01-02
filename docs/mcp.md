@@ -21,6 +21,7 @@ apply unchanged.
 | tool | forwards to | required args |
 |---|---|---|
 | `tavily-search` | `POST /search` | `query` |
+| `tavily-search-images` | `POST /images` | `queries` |
 | `tavily-extract` | `POST /extract` | `urls` |
 | `tavily-map` | `POST /map` | `url` |
 | `tavily-crawl` | `POST /crawl` | `url` |
@@ -28,7 +29,10 @@ apply unchanged.
 | `tavily-research` | `POST /research` | `input` |
 
 Search accepts the usual `search_depth`, `max_results`, `topic`, `time_range`,
-`include_domains`, `exclude_domains`, `include_answer`. Extract accepts
+`include_domains`, `exclude_domains`, `include_answer`. Image search takes 1-10
+`queries`, `max_images` (1-20, default 5), `time_range` and `days`, and returns
+one block per query with its own `status` - so a call that loses one query still
+brings back the pictures for the others. Extract accepts
 `query`, `chunks_per_source`, `extract_depth`, `format`, `include_images`,
 `include_favicon`, and - when `format` is `json` - `json_schema` plus an optional
 `extract_prompt`; the response carries one object per URL and an
@@ -251,7 +255,7 @@ Protect the port with Tailscale/ACL or a reverse proxy.
 {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"tavily-search","arguments":{"query":"kubernetes readiness probe","max_results":3}}}
 ```
 
-`initialize` reports protocol `2024-11-05`; `tools/list` returns the six tools;
+`initialize` reports protocol `2024-11-05`; `tools/list` returns the seven tools;
 `tools/call` returns MCP content blocks containing the API's JSON response. If
 the API returns an error/status >= 300, the tool result has `isError: true` and
 the error text in the content block.
@@ -271,11 +275,14 @@ the error text in the content block.
 
 ## Verified status
 
-Stdio `initialize`, `tools/list` (6 tools) and a `tools/call tavily-search`
+Stdio `initialize`, `tools/list` (7 tools) and a `tools/call tavily-search`
 round-trip were exercised against a running tavilyd instance. The MCP transport
 returned valid JSON-RPC; an empty result set in that call came from upstream
-search results, not from MCP framing. HTTP mode exposes `POST /mcp` and
-`GET /health`; protect it as described above.
+search results, not from MCP framing. `tools/call tavily-search-images` was also
+exercised end to end against a live SearXNG with image engines: one call with two
+queries and `max_images: 3` returned six real image URLs (`count: 6`) with source
+pages, dimensions and formats, so the forward path is measured, not inferred.
+HTTP mode exposes `POST /mcp` and `GET /health`; protect it as described above.
 
 ## Demo
 

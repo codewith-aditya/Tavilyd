@@ -9,7 +9,7 @@ reference; deeper detail lives in the linked files.
 | [ARCHITECTURE.md](ARCHITECTURE.md) | services, request lifecycle, concurrency, caching, security, design trade-offs |
 | [BENCHMARKS.md](BENCHMARKS.md) | measured latency, 60/100-query quality evals, engine/proxy/reranker numbers, reproduction |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | development setup, tests, lint, PR checklist, adding config/engines |
-| [MCP server](docs/mcp.md) | stdio + HTTP MCP tools, 6 tools, large-crawl human approval, Claude Code setup, working GIF, security |
+| [MCP server](docs/mcp.md) | stdio + HTTP MCP tools, 7 tools, large-crawl human approval, Claude Code setup, working GIF, security |
 | [MCP architecture](docs/mcp-architecture.md) | adapter topology, JSON-RPC lifecycle, tool map, failure modes |
 | [Minimal setup](docs/minimal.md) | two-container BM25-only profile: quick start, auth, limits, health, 502 troubleshooting |
 | [Upgrading](docs/UPGRADING.md) | safe upgrade for git/Compose installs, backups, tags, rollback and binary installs |
@@ -581,6 +581,112 @@ curl -sS -X POST localhost:8080/search -d '{"query":"central bank decision","max
 The news topic is also what makes the published date appear in each result, so a
 news result is sortable by recency without a second request.
 
+## `/images`
+
+```bash
+curl -sS -X POST http://localhost:8080/images \
+  -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer $KEY" \
+  -d '{"queries": ["kubernetes logo", "go gopher"], "max_images": 5, "days": 30}' | python3 -m json.tool
+```
+
+`POST /images` is a dedicated image search: it asks SearXNG's image engines
+directly (`categories=images`), one request per query, and returns the images
+themselves rather than the pictures that happen to sit on a web result's page.
+That is the difference from `include_images` on `/search`, which decorates an
+extraction with the `<img>` tags it found; `/images` answers "what images exist
+for this query" with real files, sizes and formats.
+
+| field | rules |
+|---|---|
+| `queries` | required. 1–10 non-empty strings, each at most 512 characters. A bare string is accepted as a one-element array. Answered in the order sent, one block per entry — a repeated query is not collapsed, because it was asked twice |
+| `max_images` | images per query, 1–20, default 5. Applied after deduplication, so a query fills its quota with distinct images |
+| `time_range` | `day`, `week`, `month`, `year` (the aliases `d`/`w`/`m`/`y` are accepted and normalized) |
+| `days` | 1–3650, mapped onto `time_range` by the same helper `/news` uses: 1 → `day`, 2–7 → `week`, 8–31 → `month`, 32–365 → `year`, and more than a year sends no `time_range` at all. An explicit `time_range` wins |
+| `session_id` | optional opaque run id, body or `X-Session-Id` header; echoed as `session_id` and `X-Session-Id` (see [Session correlation](#session-correlation-session_id)) |
+| `safe_search`, `language` | not part of this request: the instance's own defaults are used, which is the point of self-hosting the engine |
+
+```json
+{
+  "queries": [
+    {
+      "query": "kubernetes logo",
+      "status": "success",
+      "images": [
+        {
+          "url": "https://upload.wikimedia.org/wikipedia/commons/6/67/Kubernetes_logo.svg",
+          "thumbnail": "https://encrypted-tbn0.gstatic.com/images?q=tbn:...",
+          "title": "File:Kubernetes logo.svg - Wikimedia Commons",
+          "source_url": "https://commons.wikimedia.org/wiki/File:Kubernetes_logo.svg",
+          "source": "wikimedia.org",
+          "width": 1024,
+          "height": 181,
+          "format": "SVG"
+        }
+      ],
+      "error": null
+    },
+    {
+      "query": "go gopher",
+      "status": "timeout",
+      "images": [],
+      "error": "request timed out"
+    }
+  ],
+  "count": 1,
+  "request_id": "3f6d0e2a9c1b4a7e8d5f",
+  "response_time": 0.842,
+  "session_id": "run-2026-01-02:node-7"
+}
+```
+
+How a SearXNG image row becomes an image:
+
+| SearXNG field | response field |
+|---|---|
+| `img_src` | `url` — the image. **Never empty**: a row without one is dropped |
+| `thumbnail_src` | `thumbnail` |
+| `url` | `source_url` — the page that shows the image |
+| `source` | `source` |
+| `img_format` | `format`, upper-cased with the MIME prefix and parameters removed: `image/png` → `PNG`, `svg+xml` → `SVG` |
+| `resolution` | `width`/`height`, parsed from `3840×2160`, `3840x2160` and `481 x 206` alike. Unknown, unparseable or zero sizes are **omitted**, never sent as `0` |
+
+Rules the handler enforces:
+
+- **One request per query, four at a time.** Ten queries arrive at SearXNG as at
+  most four simultaneous requests, so a fan-out cannot look like a burst. A query
+  is asked exactly once unless the client's existing transient-failure retry
+  fires, which is the same policy `/search` uses. Each query has its own budget
+  (8 s, or what is left of the request deadline, whichever is shorter), so one
+  slow engine cannot hold the whole call.
+- **No `SEARCH_ENGINES` list.** That list is a general-web set; intersecting it
+  with `categories=images` can empty the answer on an instance whose image
+  engines are configured, so SearXNG picks for this category — the same reasoning
+  `/news` applies to `categories=news`.
+- **Deduplicated per query on the image URL**, first occurrence wins, so the order
+  stays the engines' own. The same binary routinely comes back from several
+  engines at once.
+- **Per-query statuses.** `success` means the engine answered, even with zero
+  images; `failed` means it refused or broke; `timeout` means the budget expired.
+  One failed query never cancels its siblings: a ten-query call with one broken
+  query is a `200` with nine blocks of images and one `failed` block carrying the
+  reason.
+- **`502` only when every query failed for a reason other than a timeout**, in the
+  API's normal error envelope (`{"detail":{"error":...,"request_id":...}}`). A
+  timeout is a per-query outcome, so a call where every query timed out is still
+  a `200` with `timeout` blocks.
+- **URLs, not bytes.** The handler never fetches the image. Returning bytes would
+  make the API a proxy for arbitrary third-party URLs, which is exactly what the
+  SSRF guard on `/extract` exists to prevent; a client that wants pixels fetches
+  them itself.
+- **No reranking and no cache.** Image results carry no snippet to score, so the
+  extract → chunk → cross-encoder pipeline has nothing to work with, and the
+  order is the engines' own. The response is also not cached: the engines' image
+  results move faster than the page cache they would share.
+- **Billing**: one credit per request whatever the query count, and
+  `CREDIT_LIMIT`/`GET /usage` account for it like any other call. `Idempotency-Key`
+  replays the stored response without a second charge.
+
 ## Session correlation (`session_id`)
 
 `session_id` is an optional opaque string a client attaches to a request so it can
@@ -603,7 +709,7 @@ X-Session-Id: run-2026-01-02:node-7
 
 | where | how it is accepted | how it comes back |
 |---|---|---|
-| `POST /search`, `POST /news` | `session_id` in the body, or the `X-Session-Id` request header | body `session_id` + `X-Session-Id` header |
+| `POST /search`, `POST /news`, `POST /images` | `session_id` in the body, or the `X-Session-Id` request header | body `session_id` + `X-Session-Id` header |
 | `POST /crawl`, `POST /map` | same | body `session_id` + `X-Session-Id` header |
 | `POST /research` | same | body `session_id` + `X-Session-Id` header, and stored on the job |
 | `GET /research/{request_id}` | — | the stored `session_id` + `X-Session-Id` header, minutes after the create |
@@ -1446,13 +1552,15 @@ results); approximated features degrade rather than erroring. The Exa facade
 returns `costDollars.total=0` and caps `numResults` at 20. Contract tests validate responses against Tavily's OpenAPI schema in
 `internal/api/contract_test.go`.
 
-The vendored spec at `internal/api/testdata/tavily-openapi.json` carries two
+The vendored spec at `internal/api/testdata/tavily-openapi.json` carries three
 tavilyd extensions on top of Tavily's published document: an additive `/news` path
 whose request body and 200 response are `$ref`s to the `/search` schemas (so the
-endpoint cannot drift into a second contract), and the optional `session_id`
-property on the `/search` request and response. Both are marked in their
-descriptions, and `TestContractNewsReusesSearchSchemas` fails if either one is
-forked.
+endpoint cannot drift into a second contract), an additive `/images` path with
+schemas of its own (per-query statuses and image rows are not a shape Tavily
+documents), and the optional `session_id` property on the `/search` request and
+response. All three are marked in their descriptions,
+`TestContractNewsReusesSearchSchemas` fails if `/news` is forked, and
+`TestContractImages` validates a real `/images` response against the spec.
 
 ## Contributing and license
 

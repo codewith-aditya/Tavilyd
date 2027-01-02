@@ -10,6 +10,11 @@ func (s *Server) Router() http.Handler {
 	// accounting and response type, so it is mounted as a sibling rather than
 	// behind a second pipeline. See handleSearch and searchIntent.
 	mux.HandleFunc("POST /news", s.HandleNews)
+	// /images is its own handler rather than an intent: it changes the response
+	// object (per-query statuses), the work (one SearXNG request per query, no
+	// extraction or reranking) and the limits, so sharing /search's pipeline would
+	// mean sharing none of it.
+	mux.HandleFunc("POST /images", s.HandleImages)
 	mux.HandleFunc("POST /extract", s.HandleExtract)
 	mux.HandleFunc("POST /screenshot", s.HandleScreenshot)
 	mux.HandleFunc("POST /exa/search", s.HandleExaSearch)

@@ -764,6 +764,293 @@
         "operationId": "news"
       }
     },
+    "/images": {
+      "post": {
+        "summary": "Image search: one SearXNG image query per entry in queries",
+        "description": "tavilyd extension to Tavily's public API, documented so it is machine-checkable. Runs one SearXNG request per query with categories=images and format=json (two only when the client's transient-failure retry fires), at most four queries in flight, and answers one block per query in the order sent. It does not send the configured SEARCH_ENGINES list (that list is general-web and can empty an image answer), does not fetch, verify, resize or cache the images, and does not rerank: image results carry no snippet to score, so the order is the engines' own after deduplication on the image URL. A per-query failure is reported in that block's status and does not fail the call; only when every query fails for a reason other than a timeout is the answer a 502. A timeout is a per-query outcome and stays a 200. Billing is one credit per request, whatever the query count.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "queries"
+                ],
+                "properties": {
+                  "queries": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 10,
+                    "description": "1 to 10 image search queries. Each one costs exactly one SearXNG request. A bare string is accepted as a one-element array.",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 512
+                    }
+                  },
+                  "max_images": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 20,
+                    "default": 5,
+                    "description": "Images returned per query, applied after deduplication."
+                  },
+                  "time_range": {
+                    "type": "string",
+                    "enum": [
+                      "day",
+                      "week",
+                      "month",
+                      "year"
+                    ],
+                    "description": "Only images published inside this window. The aliases d/w/m/y are accepted."
+                  },
+                  "days": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 3650,
+                    "description": "Recency window in days, rounded up to the smallest time_range that contains it. Ignored when time_range is sent."
+                  },
+                  "session_id": {
+                    "type": "string",
+                    "maxLength": 128,
+                    "description": "Optional opaque client run id, echoed as session_id and X-Session-Id. The X-Session-Id request header carries the same value."
+                  }
+                }
+              },
+              "example": {
+                "queries": [
+                  "kubernetes logo",
+                  "go gopher"
+                ],
+                "max_images": 5,
+                "days": 30,
+                "session_id": "run-2026-01-02:node-7"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Per-query image results. Partial failures are reported per block.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "queries",
+                    "count",
+                    "request_id",
+                    "response_time"
+                  ],
+                  "properties": {
+                    "queries": {
+                      "type": "array",
+                      "description": "One block per query, in the order the queries were sent.",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "query",
+                          "status",
+                          "images"
+                        ],
+                        "properties": {
+                          "query": {
+                            "type": "string"
+                          },
+                          "status": {
+                            "type": "string",
+                            "enum": [
+                              "success",
+                              "failed",
+                              "timeout"
+                            ],
+                            "description": "success: the engine answered (possibly with zero images). failed: the engine refused or broke. timeout: the per-query budget expired."
+                          },
+                          "images": {
+                            "type": "array",
+                            "description": "Deduplicated on url, capped at max_images. Empty on a failed or timed-out query.",
+                            "items": {
+                              "type": "object",
+                              "required": [
+                                "url"
+                              ],
+                              "properties": {
+                                "url": {
+                                  "type": "string",
+                                  "description": "The image itself. Never empty: a result without one is dropped."
+                                },
+                                "thumbnail": {
+                                  "type": "string",
+                                  "description": "Preview of the image, when the engine sent one."
+                                },
+                                "title": {
+                                  "type": "string"
+                                },
+                                "source_url": {
+                                  "type": "string",
+                                  "description": "The page that shows the image, when the engine sent one."
+                                },
+                                "source": {
+                                  "type": "string",
+                                  "description": "Site or collection the engine attributed the image to."
+                                },
+                                "width": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "description": "Pixel width from the engine's resolution field; omitted when unknown."
+                                },
+                                "height": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "description": "Pixel height from the engine's resolution field; omitted when unknown."
+                                },
+                                "format": {
+                                  "type": "string",
+                                  "description": "Upper-case file type (PNG, JPEG, SVG, GIF, WEBP); omitted when the engine did not report one."
+                                }
+                              }
+                            }
+                          },
+                          "error": {
+                            "type": "string",
+                            "nullable": true,
+                            "description": "Why the query failed or timed out; null on success."
+                          }
+                        }
+                      }
+                    },
+                    "count": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "description": "Total images across every query."
+                    },
+                    "request_id": {
+                      "type": "string"
+                    },
+                    "response_time": {
+                      "type": "number"
+                    },
+                    "session_id": {
+                      "type": "string",
+                      "description": "Echo of the session_id / X-Session-Id the caller sent; omitted when none was sent."
+                    }
+                  }
+                },
+                "example": {
+                  "queries": [
+                    {
+                      "query": "kubernetes logo",
+                      "status": "success",
+                      "images": [
+                        {
+                          "url": "https://upload.wikimedia.org/wikipedia/commons/6/67/Kubernetes_logo.svg",
+                          "thumbnail": "https://upload.wikimedia.org/wikipedia/commons/thumb/6/67/Kubernetes_logo.svg/512px.png",
+                          "title": "File:Kubernetes logo.svg - Wikimedia Commons",
+                          "source_url": "https://commons.wikimedia.org/wiki/File:Kubernetes_logo.svg",
+                          "source": "wikimedia.org",
+                          "width": 1024,
+                          "height": 181,
+                          "format": "SVG"
+                        }
+                      ],
+                      "error": null
+                    },
+                    {
+                      "query": "go gopher",
+                      "status": "timeout",
+                      "images": [],
+                      "error": "request timed out"
+                    }
+                  ],
+                  "count": 1,
+                  "request_id": "3f6d0e2a9c1b4a7e8d5f",
+                  "response_time": 0.842,
+                  "session_id": "run-2026-01-02:node-7"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request - the query list, a limit or the session id is invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "detail": {
+                    "error": "queries accepts at most 10 queries, got 11"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized - Your API key is wrong or missing.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "detail": {
+                    "error": "Unauthorized: missing or invalid API key"
+                  }
+                }
+              }
+            }
+          },
+          "402": {
+            "description": "Credit quota exhausted for this key.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "detail": {
+                    "error": "Credit limit exceeded: used 1000 of 1000 credits (request needs 1)"
+                  }
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too Many Requests.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Every query failed with a reason other than a timeout.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "detail": {
+                    "error": "every image query failed: Upstream search service unavailable"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "operationId": "images"
+      }
+    },
     "/extract": {
       "post": {
         "summary": "Retrieve raw web content from specified URLs",
@@ -2333,7 +2620,7 @@
                   "session_id": {
                     "type": "string",
                     "maxLength": 200,
-                    "description": "The session to give feedback on — the value you sent in the `X-Session-Id` header. When `request_id` is omitted, the feedback applies to the whole session. Optional if `request_id` is provided.",
+                    "description": "The session to give feedback on \u2014 the value you sent in the `X-Session-Id` header. When `request_id` is omitted, the feedback applies to the whole session. Optional if `request_id` is provided.",
                     "example": "5874812a-2e9b-43ea-8978-6cc9225b587b"
                   },
                   "agent_score": {
@@ -2584,7 +2871,7 @@
             }
           },
           "400": {
-            "description": "Bad Request — neither `session_id` nor `request_id` was provided, or a `urls_scores` item is missing both `id` and `url`.",
+            "description": "Bad Request \u2014 neither `session_id` nor `request_id` was provided, or a `urls_scores` item is missing both `id` and `url`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2634,7 +2921,7 @@
             }
           },
           "413": {
-            "description": "Payload Too Large — the request body exceeds 256 KB.",
+            "description": "Payload Too Large \u2014 the request body exceeds 256 KB.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2659,7 +2946,7 @@
             }
           },
           "422": {
-            "description": "Unprocessable Entity — a field failed validation (e.g. a list or string exceeds its maximum length).",
+            "description": "Unprocessable Entity \u2014 a field failed validation (e.g. a list or string exceeds its maximum length).",
             "content": {
               "application/json": {
                 "schema": {

@@ -8,6 +8,26 @@ tag this repository was cut from.
 
 ### Added
 
+- **`POST /images` and the `tavily-search-images` MCP tool.** A dedicated image
+  search instead of a flag on `/search`: one SearXNG request per query with
+  `categories=images` (1-10 `queries` of at most 512 characters, `max_images`
+  1-20 default 5, `time_range` plus the `/news` `days` mapping, `session_id`),
+  at most four queries in flight, each with its own timeout derived from the
+  request deadline. The response is one block per query carrying
+  `status` (`success`/`failed`/`timeout`), `images` and `error`, with rows mapped
+  from SearXNG's own fields (`img_src` to `url`, `thumbnail_src` to `thumbnail`,
+  `url` to `source_url`, `source`, `img_format` to an upper-case `format`, and
+  `resolution` to `width`/`height` for `3840x2160`, `3840×2160` and `481 x 206`
+  alike), deduplicated on the image URL and capped by `max_images`. A row without
+  an image URL is dropped, so `url` is never empty, and unknown dimensions are
+  omitted rather than sent as zero. One failed query is a per-query status, not a
+  failed call; a `502` is reserved for a call where every query failed for a
+  reason other than a timeout, and a timeout is always per query. The handler
+  never sends the general `SEARCH_ENGINES` list, never fetches the images, and
+  neither caches nor reranks them. `cmd/mcp` gains a seventh tool,
+  `tavily-search-images`, with the same `queries`/`max_images`/`time_range`/
+  `days` schema, plus an OpenAPI path (`/images` in the vendored spec) and a
+  contract test.
 - **OpenAI-compatible chat gateway (`cmd/chatproxy`).** A new, standard-library
   binary that serves `POST /v1/chat/completions` (plus `/chat/completions`,
   `GET /v1/models` and `/healthz`) against any OpenAI-compatible model server and
@@ -124,6 +144,26 @@ wire remains Tavily-compatible; every addition is a new field or a new opt-in.
 
 ### Added
 
+- **`POST /images` and the `tavily-search-images` MCP tool.** A dedicated image
+  search instead of a flag on `/search`: one SearXNG request per query with
+  `categories=images` (1-10 `queries` of at most 512 characters, `max_images`
+  1-20 default 5, `time_range` plus the `/news` `days` mapping, `session_id`),
+  at most four queries in flight, each with its own timeout derived from the
+  request deadline. The response is one block per query carrying
+  `status` (`success`/`failed`/`timeout`), `images` and `error`, with rows mapped
+  from SearXNG's own fields (`img_src` to `url`, `thumbnail_src` to `thumbnail`,
+  `url` to `source_url`, `source`, `img_format` to an upper-case `format`, and
+  `resolution` to `width`/`height` for `3840x2160`, `3840×2160` and `481 x 206`
+  alike), deduplicated on the image URL and capped by `max_images`. A row without
+  an image URL is dropped, so `url` is never empty, and unknown dimensions are
+  omitted rather than sent as zero. One failed query is a per-query status, not a
+  failed call; a `502` is reserved for a call where every query failed for a
+  reason other than a timeout, and a timeout is always per query. The handler
+  never sends the general `SEARCH_ENGINES` list, never fetches the images, and
+  neither caches nor reranks them. `cmd/mcp` gains a seventh tool,
+  `tavily-search-images`, with the same `queries`/`max_images`/`time_range`/
+  `days` schema, plus an OpenAPI path (`/images` in the vendored spec) and a
+  contract test.
 - **Browsing in research.** `POST /research` accepts `browse: true`: the agent
   opens up to three of its sources in a bounded browser session, reads each page,
   follows at most two same-host links (preferring `next`/`page`/`docs`) and folds
@@ -222,6 +262,26 @@ research pipeline trustworthy. Every item below is covered by tests and verified
 
 ### Added
 
+- **`POST /images` and the `tavily-search-images` MCP tool.** A dedicated image
+  search instead of a flag on `/search`: one SearXNG request per query with
+  `categories=images` (1-10 `queries` of at most 512 characters, `max_images`
+  1-20 default 5, `time_range` plus the `/news` `days` mapping, `session_id`),
+  at most four queries in flight, each with its own timeout derived from the
+  request deadline. The response is one block per query carrying
+  `status` (`success`/`failed`/`timeout`), `images` and `error`, with rows mapped
+  from SearXNG's own fields (`img_src` to `url`, `thumbnail_src` to `thumbnail`,
+  `url` to `source_url`, `source`, `img_format` to an upper-case `format`, and
+  `resolution` to `width`/`height` for `3840x2160`, `3840×2160` and `481 x 206`
+  alike), deduplicated on the image URL and capped by `max_images`. A row without
+  an image URL is dropped, so `url` is never empty, and unknown dimensions are
+  omitted rather than sent as zero. One failed query is a per-query status, not a
+  failed call; a `502` is reserved for a call where every query failed for a
+  reason other than a timeout, and a timeout is always per query. The handler
+  never sends the general `SEARCH_ENGINES` list, never fetches the images, and
+  neither caches nor reranks them. `cmd/mcp` gains a seventh tool,
+  `tavily-search-images`, with the same `queries`/`max_images`/`time_range`/
+  `days` schema, plus an OpenAPI path (`/images` in the vendored spec) and a
+  contract test.
 - **Postgres as the key store (`KEY_STORE=postgres`).** The `KeyBackend` interface
   gained a second implementation: one `api_keys` table, created on startup, with a
   partial index on live rows and a single-column `UPDATE` for `last_seen` so a

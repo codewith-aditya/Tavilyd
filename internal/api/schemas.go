@@ -272,21 +272,11 @@ func (r *SearchRequest) Validate() (*ValidatedSearch, error) {
 	if topic != "general" && topic != "news" && topic != "finance" {
 		return nil, fmt.Errorf("topic must be one of: general, news, finance")
 	}
-	tr := strings.ToLower(strings.TrimSpace(r.TimeRange))
-	switch tr {
-	case "d":
-		tr = "day"
-	case "w":
-		tr = "week"
-	case "m":
-		tr = "month"
-	case "y":
-		tr = "year"
-	}
-	switch tr {
-	case "", "day", "week", "month", "year":
-	default:
-		return nil, fmt.Errorf("time_range must be one of: day, week, month, year, d, w, m, y")
+	// One rule for both /search and /images: the short aliases are normalized and
+	// anything else is refused with the same message.
+	tr, err := normalizeTimeRange(r.TimeRange)
+	if err != nil {
+		return nil, err
 	}
 	for _, d := range []string{r.StartDate, r.EndDate} {
 		if d == "" {

@@ -5,6 +5,69 @@ GPU reranker, a proxied fallback path, a Qwen research endpoint, and an
 Exa-compatible `/exa/search` + `/exa/contents` facade. This file is the
 single-page operational snapshot; README.md is the product documentation.
 
+## Owner and current handoff
+
+| | |
+|---|---|
+| Author / maintainer | **Aditya Wakharkar** — Tantra AI Labs |
+| GitHub | [codewith-aditya](https://github.com/codewith-aditya) |
+| LinkedIn | [aditya-wakharkar-29ab10321](https://www.linkedin.com/in/aditya-wakharkar-29ab10321/) |
+| License | MIT |
+| Public repo | <https://github.com/codewith-aditya/Tavilyd> |
+| Private mirror | <https://github.com/codewith-aditya/tavilyd-private> |
+| Branch | `release/v1` |
+| Public HEAD at handoff | `83a09ff` |
+| Private HEAD at handoff | `fbc04f4` |
+| Version | `1.2.0` |
+| Site | <https://codewith-aditya.github.io/Tavilyd/> |
+
+### Current milestone (2027-01-02)
+
+Completed and verified:
+
+- Tavily-compatible `/search`, `/extract`, `/map`, `/crawl`, `/research`, plus
+  the Exa facade (`/exa/search`, `/exa/contents`, `/exa/findSimilar`).
+- MCP server with seven tools, including `tavily-search-images` and signed single-use approval for large
+  crawls and the `tavily-crawl-confirm` redemption tool.
+- Stable snapshot UIDs (`snapshot_uid`, `X-Snapshot-UID`,
+  `GET /snapshots/{uid}`), local BM25 `index_only` corpus, semantic file store,
+  `POST /screenshot`, PDF extraction, and the two-container BM25 profile.
+- `/news` with shared search cache, `session_id` / `X-Session-Id` on
+  search/news/images/crawl/map/research, dedicated `POST /images` on SearXNG's
+  image engines, and the separate OpenAI-compatible `cmd/chatproxy` with
+  `search`/`news`/`crawl` tools and streaming.
+- Ranking provenance (`X-Rerank-*`), admin `debug_ranking`, and the BM25-vs-Jina
+  quality benchmark (6/10 composite, top-5 64%, nDCG@5 0.755).
+- Upgrade tooling: `scripts/upgrade.sh` and `docs/UPGRADING.md`.
+
+Verification at this handoff: `go test ./...` (20 packages), `go vet`,
+`golangci-lint` clean, race tests for `internal/api` and `cmd/chatproxy`, Docker
+Compose config, and a real end-to-end run against real SearXNG, Redis, Qwen4 and
+the local chat proxy (no fake upstream).
+
+Open items / known limits:
+
+- The Jina endpoint used in the quality run has no `/health` (405), so `/health`
+  reports the reranker as degraded even though `/rerank` works.
+- Provider fallback chains were deliberately not added; discovery remains
+  SearXNG plus the local index.
+- The Windows 4 GB-VRAM reranker installer is still a design, not code.
+- The static status page needs a public `window.ASTRA_API_BASE`; without one the
+  GitHub Pages site honestly shows the API as unreachable.
+- A chat proxy needs an upstream model that supports OpenAI tool calling; the
+  proxy is not a model server.
+- `session_id` is grouping/audit metadata, not authentication or a cache key.
+
+## Related repository (reconnaissance only)
+
+| | |
+|---|---|
+| Upstream | [Role1776/mcp-retrieval](https://github.com/Role1776/mcp-retrieval) |
+| Upstream author | **Role1776** (MIT, copyright 2026) |
+| What it is | Go MCP server exposing `web_search`, `web_search_images`, `web_scrape`; DuckDuckGo Lite + Bing Images + readability, no API keys, stdio/HTTP |
+| Local clone | `F:/tmp/mcp-retrieval` — clean upstream clone, no local commits |
+| Attribution rule | Keep the upstream MIT copyright; if forked, add "Fork maintained by Aditya Wakharkar / Tantra AI Labs" rather than replacing the original author |
+
 ## Architecture and services
 
 ```
@@ -85,6 +148,12 @@ startup. Defaults from `internal/config/config.go` plus compose-only vars.
 | `BROWSER_URL` | `"ws://browser:9222"` |
 | `CACHE_TTL` | `15*m` |
 | `CACHE_VERSION` | `"6"` |
+| `CHATPROXY_ADDR` | `":8091"` |
+| `CHATPROXY_AUTH_KEYS` | `""` (comma-separated gateway keys) |
+| `CHATPROXY_MAX_ROUNDS` | `4` |
+| `CHATPROXY_PUBLISH_PORT` | `8091` (compose) |
+| `CHATPROXY_TIMEOUT` | `120s` |
+| `CHATPROXY_TOOL_TIMEOUT` | `60s` |
 | `CHARS_PER_TOKEN` | `4.0` |
 | `CHUNK_OVERLAP` | `50` |
 | `CHUNK_TOKENS` | `350` |
@@ -126,7 +195,7 @@ startup. Defaults from `internal/config/config.go` plus compose-only vars.
 | `LLM_MAX_OUTPUT_TOKENS` | `2048` |
 | `LLM_MODEL` | `"Qwen3.8-27B-FP8"` |
 | `LLM_THINKING` | `"auto"` |
-| `LLM_TIMEOUT` | `60*s` |
+| `LLM_TIMEOUT` | `180*s` |
 | `LOG_LEVEL` | `slog.LevelInfo` |
 | `INDEX_ENABLED` | `false` (on/off; on requires `INDEX_PATH`, see [index.md](index.md)) |
 | `INDEX_MAX_PAGES` | `50000` (100..1000000, oldest fetch evicted first) |
@@ -143,7 +212,14 @@ startup. Defaults from `internal/config/config.go` plus compose-only vars.
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | `""` |
 | `INJECTION_BLOCK` | `false` |
 | `INJECTION_SCAN` | `true` |
+| `PDF_ENABLED` | `on` |
+| `PDF_MAX_BYTES` | `20M` (1M-100M) |
+| `PDF_MAX_PAGES` | `200` (0 = all, parser stops at 5000) |
 | `PII_BLOCK` | `true` |
+| `SCREENSHOT_ENABLED` | `on` |
+| `SCREENSHOT_MAX_BYTES` | `8M` |
+| `SCREENSHOT_TIMEOUT` | `20s` |
+| `SCREENSHOT_TTL` | `10m` |
 | `SNAPSHOT_TTL` | `720h` |
 | `OTEL_EXPORTER_OTLP_INSECURE` | `true` |
 | `PPROF_ADDR` | `"127.0.0.1:6060"` |
@@ -219,6 +295,9 @@ startup. Defaults from `internal/config/config.go` plus compose-only vars.
 | `TEI_TIMEOUT` | `1500*ms` |
 | `TEI_URL` | `"http://reranker:80"` |
 | `TOKEN_SAFETY_MARGIN` | `1.15` |
+| `UPSTREAM_API_KEY` | `""` (chat proxy; server-side only) |
+| `UPSTREAM_BASE_URL` | required by `cmd/chatproxy` (OpenAI-compatible `/v1`) |
+| `UPSTREAM_MODEL` | required by `cmd/chatproxy` |
 | `VECTOR_PATH` | `""` (required when `VECTOR_STORE=file`) |
 | `VECTOR_STORE` | `memory` (or `file`) |
 | `HF_TOKEN` | `(empty)` |

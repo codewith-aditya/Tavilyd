@@ -3,9 +3,10 @@
 //	stdin/stdout JSON-RPC (stdio mode):  MCP_API_URL=http://127.0.0.1:8080 MCP_API_KEY=... mcp
 //	streamable HTTP:                     mcp -http :8090
 //
-// Tools: tavily-search, tavily-extract, tavily-map, tavily-crawl,
-// tavily-crawl-confirm, tavily-research. Requests are forwarded to the local
-// HTTP API, so auth, rate limits, proxying and caching all apply unchanged.
+// Tools: tavily-search, tavily-search-images, tavily-extract, tavily-map,
+// tavily-crawl, tavily-crawl-confirm, tavily-research. Requests are forwarded to
+// the local HTTP API, so auth, rate limits, proxying and caching all apply
+// unchanged.
 //
 // tavily-crawl is gated: a crawl larger than the approval limit (default 25
 // pages) or deeper than depth 2 returns an approval_required document with a
@@ -32,6 +33,13 @@ import (
 const (
 	toolCrawl        = "tavily-crawl"
 	toolCrawlConfirm = "tavily-crawl-confirm"
+)
+
+// Image-search bounds mirrored from POST /images. They are constants so the
+// advertised schema cannot drift from the limits the API documents and enforces.
+const (
+	imagesMaxQueries = 10
+	imagesMaxImages  = 20
 )
 
 // defaultAPIURL is the local tavilyd instance used when MCP_API_URL is unset.
@@ -74,6 +82,33 @@ var tools = []toolDef{
 			"topic":           map[string]any{"type": "string"},
 			"time_range":      map[string]any{"type": "string"},
 		}, []string{"query"})},
+	{Name: "tavily-search-images", Description: "Search images for 1-10 queries in one call. Answers deduplicated image URLs with thumbnail, title, source page, dimensions and file type, plus a per-query status; forward to POST /images.",
+		InputSchema: schema(map[string]any{
+			"queries": map[string]any{
+				"type":        "array",
+				"items":       map[string]any{"type": "string"},
+				"minItems":    1,
+				"maxItems":    imagesMaxQueries,
+				"description": "1 to 10 image search queries.",
+			},
+			"max_images": map[string]any{
+				"type":        "integer",
+				"minimum":     1,
+				"maximum":     imagesMaxImages,
+				"description": "Images returned per query (1-20, default 5).",
+			},
+			"time_range": map[string]any{
+				"type":        "string",
+				"enum":        []string{"day", "week", "month", "year"},
+				"description": "Only images published inside this window.",
+			},
+			"days": map[string]any{
+				"type":        "integer",
+				"minimum":     1,
+				"maximum":     3650,
+				"description": "Recency window in days, rounded up to a time_range. Ignored when time_range is sent.",
+			},
+		}, []string{"queries"})},
 	{Name: "tavily-extract", Description: "Extract cleaned Markdown from URLs, or one JSON object per URL shaped by json_schema (format=json).",
 		InputSchema: schema(map[string]any{
 			"urls":              map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
@@ -132,7 +167,7 @@ func schema(props map[string]any, required []string) map[string]any {
 
 // endpoints maps a proxied tool to its tavilyd route.
 var endpoints = map[string]string{
-	"tavily-search": "/search", "tavily-extract": "/extract",
+	"tavily-search": "/search", "tavily-search-images": "/images", "tavily-extract": "/extract",
 	"tavily-map": "/map", toolCrawl: "/crawl", "tavily-research": "/research",
 }
 

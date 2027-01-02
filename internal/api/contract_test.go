@@ -158,6 +158,38 @@ func TestContractNewsReusesSearchSchemas(t *testing.T) {
 		newsPath.Post.RequestBody.Value.Content.Get("application/json").Schema.Value)
 }
 
+// POST /images answers an object of its own - per-query statuses and image rows -
+// so its body is validated against the spec's /images path, including the null
+// per-query error and the optional session echo.
+func TestContractImages(t *testing.T) {
+	doc := loadSpec(t)
+	fake := newImageSearx(t)
+	env := newTestEnv(t, map[string]string{"SEARXNG_URL": fake.server.URL})
+	res := env.post(t, "/images", map[string]any{
+		"queries":    []string{"contract image one", "contract image two"},
+		"max_images": 2, "days": 7, "session_id": "contract-images-1",
+	}, testKey)
+	if res.status != http.StatusOK {
+		t.Fatalf("images status %d: %s", res.status, res.body)
+	}
+	var out ImageSearchResponse
+	validateResponse(t, doc, "/images", res.status, res.body, &out)
+	if len(out.Queries) != 2 || out.Count != 2 {
+		t.Fatalf("queries = %d, count = %d, want 2/2 (%s)", len(out.Queries), out.Count, res.body)
+	}
+	if out.SessionID != "contract-images-1" {
+		t.Fatalf("session_id = %q", out.SessionID)
+	}
+	for _, block := range out.Queries {
+		if block.Status != imageStatusSuccess || block.Error != nil {
+			t.Fatalf("block = %+v", block)
+		}
+		if len(block.Images) != 1 || block.Images[0].URL == "" {
+			t.Fatalf("image row = %+v", block.Images)
+		}
+	}
+}
+
 func TestContractMap(t *testing.T) {
 	doc := loadSpec(t)
 	env := newTestEnv(t, nil)
@@ -275,6 +307,23 @@ func TestNo5xxOnDocumentedEnums(t *testing.T) {
 		_ = resp.Body.Close()
 		if resp.StatusCode >= 500 {
 			t.Fatalf("extract payload %v -> %d", payload, resp.StatusCode)
+		}
+	}
+	// Image search boundaries.
+	for _, payload := range []map[string]any{
+		{"queries": []string{"x"}},
+		{"queries": []string{"x"}, "max_images": 20},
+		{"queries": []string{"x", "y", "z"}, "time_range": "d", "days": 1},
+		{"queries": strings.Repeat("x", 512)},
+	} {
+		body, _ := json.Marshal(payload)
+		resp, err := http.Post(env.server.URL+"/images", "application/json", bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode >= 500 {
+			t.Fatalf("images payload %v -> %d", payload, resp.StatusCode)
 		}
 	}
 }

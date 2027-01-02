@@ -88,8 +88,8 @@ prompt-injection scanning of fetched pages with an <code>injection</code> report
 <code>INJECTION_SCAN</code> and <code>INJECTION_BLOCK</code>.</td></tr>
 <tr><td><strong>Operations</strong></td><td>`/health` with core vs optional dependencies, Prometheus metrics, OTLP
 tracing, pprof on an internal port, graceful SIGTERM drain, multi-replica behind nginx (`--scale api=3`).</td></tr>
-<tr><td><strong>MCP server</strong></td><td>`cmd/mcp`: stdio and `-http :8090`, exposing search/extract/map/crawl/research
-as MCP tools for Claude Desktop, Cursor and friends.</td></tr>
+<tr><td><strong>MCP server</strong></td><td>`cmd/mcp`: stdio and `-http :8090`, exposing search, image search, extract,
+map, crawl and research as MCP tools for Claude Desktop, Cursor and friends.</td></tr>
 <tr><td><strong>Chat gateway</strong></td><td><code>cmd/chatproxy</code>: an OpenAI-compatible
 <code>/v1/chat/completions</code> for any model server, injecting <code>search</code>, <code>news</code> and
 <code>crawl</code> tools answered by tavilyd. Streams text while the tool loop keeps going, preserves the
@@ -223,6 +223,7 @@ compatibility details are in [docs/UPGRADING.md](docs/UPGRADING.md).
 |---|---|
 | `POST /search` | Tavily schema: depth, chunks, answer, raw content, images, dates, domains, exact match; `stream: true` streams progress, `search_depth: snapshot` replays a captured date, `index_only: true` answers from the local corpus, `debug_ranking: true` (admin credential) adds a GPU-vs-BM25 top-3 comparison |
 | `POST /news` | `POST /search` with the news intent forced: the provider query carries `categories=news`, `include_published_date` is always on, `days` becomes a `time_range`; same body, cache, accounting and `SearchResponse` as `/search` |
+| `POST /images` | Dedicated image search: 1–10 `queries`, `max_images` 1–20, `time_range`/`days`, `session_id`. One SearXNG request per query with `categories=images`, four in flight at most; answers one block per query with `status`/`images`/`error` plus real `url`, `thumbnail`, `source_url`, `width`/`height` and `format`; partial failures stay 200, an all-query upstream failure is a 502 |
 | `GET /snapshots/{uid}` | provenance of one captured search (`snapshot_id`, `query`, `captured_at`, `expires_at`, `cache_key`, `params_hash`); metadata only, scoped to the key that captured it |
 | `POST /extract` | URLs → markdown/text, per-URL status, optional query reranking; `format=json` returns a schema-shaped object per URL; `extract_depth: snapshot` reads only cached pages |
 | `POST /screenshot` | One URL → PNG, viewport or full page, 320–1920 wide, cached per `url`+`full_page`+`width`; needs `BROWSER_URL` ([docs/screenshot.md](docs/screenshot.md)) |
@@ -318,6 +319,7 @@ never rejected.
 | `Idempotency-Key` header | extension | replays the stored response for `IDEMPOTENCY_TTL`: no duplicate job, no double charge |
 | `session_id` / `X-Session-Id` header | extension | client-chosen opaque id echoed as `session_id` + `X-Session-Id` on `/search`, `/news`, `/crawl`, `/map`, `/research` and stored on the research job; groups a caller's own traffic. Not in the cache key, never sent to SearXNG, no effect on order or credits. `X-Session-Id` is the header Tavily documents for `/feedback`, so the same value can attach feedback to a whole session |
 | `POST /news` | extension | the `/search` pipeline with `topic: news` forced; it is mounted beside `/search`, not beside a copy of it |
+| `POST /images` | extension | dedicated image search on the same SearXNG instance (`categories=images`, one request per query, no `SEARCH_ENGINES` list, no fetching or reranking); `queries` 1–10 × 512 chars, `max_images` 1–20 (default 5), `days` mapped like `/news`; per-query `success`/`failed`/`timeout`, 502 only when every query failed for a non-timeout reason |
 | `/map`, `/crawl` | supported / approximated | robots merge, sitemap seeding, LLM URL scoring with keyword fallback |
 | `/research` create + GET, `files`, `output_length` | approximated | create defaults to **200** because the official SDK only accepts 200 (`RESEARCH_CREATE_STATUS=201` opts into the spec value) |
 | MCP server, contract tests | supported | `cmd/mcp` tools; kin-openapi validates the documented endpoints |

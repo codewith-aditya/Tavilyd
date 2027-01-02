@@ -877,12 +877,12 @@ func TestToolsListIncludesApprovalTool(t *testing.T) {
 	for _, def := range defs {
 		names = append(names, def.Name)
 	}
-	want := []string{"tavily-search", "tavily-extract", "tavily-map", toolCrawl, toolCrawlConfirm, "tavily-research"}
+	want := []string{"tavily-search", "tavily-search-images", "tavily-extract", "tavily-map", toolCrawl, toolCrawlConfirm, "tavily-research"}
 	if !reflect.DeepEqual(names, want) {
 		t.Fatalf("tools = %v, want %v", names, want)
 	}
-	if !strings.Contains(defs[4].Description, "approval") {
-		t.Fatalf("confirm tool description does not explain approval: %q", defs[4].Description)
+	if !strings.Contains(defs[5].Description, "approval") {
+		t.Fatalf("confirm tool description does not explain approval: %q", defs[5].Description)
 	}
 }
 
@@ -893,6 +893,9 @@ func TestExistingToolsStillForward(t *testing.T) {
 		args     map[string]any
 	}{
 		{tool: "tavily-search", endpoint: "/search", args: map[string]any{"query": "golang", "max_results": float64(3)}},
+		{tool: "tavily-search-images", endpoint: "/images", args: map[string]any{
+			"queries": []any{"kubernetes logo", "go gopher"}, "max_images": float64(5), "time_range": "year",
+		}},
 		{tool: "tavily-extract", endpoint: "/extract", args: map[string]any{"urls": []any{"https://example.com"}}},
 		{tool: "tavily-map", endpoint: "/map", args: map[string]any{"url": "https://example.com"}},
 		{tool: "tavily-research", endpoint: "/research", args: map[string]any{"input": "what is new in go"}},

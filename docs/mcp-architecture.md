@@ -50,7 +50,7 @@ sequenceDiagram
     C->>M: initialize
     M-->>C: protocolVersion 2024-11-05, serverInfo
     C->>M: tools/list
-    M-->>C: 6 tool definitions (JSON Schema)
+    M-->>C: 7 tool definitions (JSON Schema)
     C->>M: tools/call {name, arguments}
     M->>M: map name -> API path, marshal arguments
     M->>A: POST /search (Bearer MCP_API_KEY)
@@ -71,6 +71,7 @@ reply.
 | MCP tool | API endpoint | required |
 |---|---|---|
 | `tavily-search` | `POST /search` | `query` |
+| `tavily-search-images` | `POST /images` | `queries` |
 | `tavily-extract` | `POST /extract` | `urls` |
 | `tavily-map` | `POST /map` | `url` |
 | `tavily-crawl` | `POST /crawl` | `url` |

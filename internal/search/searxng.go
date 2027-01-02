@@ -23,6 +23,12 @@ import (
 )
 
 // Result is one discovery hit.
+//
+// The images category reuses the same object with different fields populated:
+// the binary lives in ImgSrc, the page that shows it in URL, and the pixel size
+// and file type in Resolution and ImgFormat. The tags listed under "image
+// results" are the spellings SearXNG itself emits, so no second response type is
+// needed to decode a category=images answer.
 type Result struct {
 	URL           string  `json:"url"`
 	Title         string  `json:"title"`
@@ -33,6 +39,44 @@ type Result struct {
 	ImgSrc        string  `json:"img_src,omitempty"`
 	Score         float64 `json:"score"`
 	Category      string  `json:"category,omitempty"`
+
+	// Image results only.
+	ThumbnailSrc string `json:"thumbnail_src,omitempty"`
+	ImgFormat    string `json:"img_format,omitempty"`
+	Resolution   string `json:"resolution,omitempty"`
+	Source       string `json:"source,omitempty"`
+}
+
+// ParseResolution splits a SearXNG `resolution` field into pixels.
+//
+// There is no schema behind the field: it is whatever the engine reported, and
+// the three shapes seen in practice are "3840x2160", "481 x 206" and the same
+// with a typographic multiplication sign ("3840×2160", as Bing returns it). All
+// three are accepted; anything else - including a missing field, "unknown", or a
+// single number - reports zeros so the caller can omit the dimensions instead of
+// publishing a guess.
+func ParseResolution(raw string) (width, height int) {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "" {
+		return 0, 0
+	}
+	s = strings.ReplaceAll(s, "×", "x")
+	left, right, ok := strings.Cut(s, "x")
+	if !ok {
+		return 0, 0
+	}
+	w, err := strconv.Atoi(strings.TrimSpace(left))
+	if err != nil {
+		return 0, 0
+	}
+	h, err := strconv.Atoi(strings.TrimSpace(right))
+	if err != nil {
+		return 0, 0
+	}
+	if w <= 0 || h <= 0 {
+		return 0, 0
+	}
+	return w, h
 }
 
 // Query is a normalized discovery request.
@@ -215,7 +259,11 @@ func (c *Client) onceMeta(ctx context.Context, q Query) ([]Result, []string, map
 	out := make([]Result, 0, len(parsed.Results))
 	usedSet := map[string]struct{}{}
 	for _, r := range parsed.Results {
-		if strings.TrimSpace(r.URL) == "" {
+		// A web result without a URL is unusable: there is nothing to fetch or
+		// cite. An image result without a *page* URL still has the image itself,
+		// and dropping it would silently empty a category=images answer, so the
+		// test is "a URL we can use", not "a URL in the url field".
+		if strings.TrimSpace(r.URL) == "" && strings.TrimSpace(r.ImgSrc) == "" {
 			continue
 		}
 		if r.Category == "" {

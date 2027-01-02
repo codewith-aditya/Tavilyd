@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>MCP server — Tavilyd</title>
-<meta name="description" content="Set up the Tavilyd MCP server in Claude Code, Hermes or any MCP client. Six tools, two-step human approval for large crawls, stdio and private HTTP.">
+<meta name="description" content="Set up the Tavilyd MCP server in Claude Code, Hermes or any MCP client. Seven tools, two-step human approval for large crawls, stdio and private HTTP.">
 <meta name="theme-color" content="#ececea">
 <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="../assets/site.css?v=6">
@@ -21,19 +21,20 @@
 </header>
 <main><section style="padding:150px 0 56px"><div class="container">
 <div class="eyebrow">Model Context Protocol</div><h1 style="max-width:900px">Give Claude <span class="accent">a search tool.</span></h1>
-<p class="lead" style="margin-top:20px">A stdio/HTTP adapter over the same API. Six tools, no second backend, no bypass of auth, quotas or caching. Large crawls stop and ask a human first.</p>
+<p class="lead" style="margin-top:20px">A stdio/HTTP adapter over the same API. Seven tools, no second backend, no bypass of auth, quotas or caching. Large crawls stop and ask a human first.</p>
 <div class="hero-actions" style="margin-top:24px"><a class="btn btn-primary h44" href="https://github.com/codewith-aditya/tavilyd/releases/download/v1.2.0/tavilyd-mcp_1.2.0_windows_amd64.exe" rel="noopener">Download Windows MCP</a><a class="btn btn-secondary h44" href="https://github.com/codewith-aditya/tavilyd/blob/release/v1/docs/mcp.md" rel="noopener">MCP docs</a></div>
 </div></section>
 <section style="padding-top:0"><div class="container"><div class="bezel panel" data-reveal><div class="in" style="padding:18px"><pre class="code-block" style="margin:0"><code>$ claude mcp list
 tavilyd  &#10003; Connected  transport: stdio
-tools:  tavily-search     tavily-extract   tavily-map
-        tavily-crawl      tavily-crawl-confirm   tavily-research
+tools:  tavily-search            tavily-search-images   tavily-extract
+        tavily-map               tavily-crawl           tavily-crawl-confirm
+        tavily-research
 
 &gt; tavily-crawl { url: "https://docs.example.com", limit: 26 }
 &lt; approval_required  · 26 pages · signed token · 5 min
 &gt; tavily-crawl-confirm { confirmation_token: "tvly-approval..." }
-&lt; 200  · 26 pages crawled · audit: requested/approved/executed</code></pre></div></div><p style="font-size:11.5px;margin-top:10px;color:#8b9096;font-family:var(--mono)">Six tools, including the two-step crawl approval: request → human approval → confirm → audit line. No keys in the capture.</p></div></section>
-<section style="padding-top:0"><div class="container"><div class="sec-head"><div><div class="eyebrow">Six tools</div><h2>One adapter. <span class="accent">Six verbs.</span></h2></div><p class="lead">Tool results are normal MCP content blocks; errors set <span class="mono">isError:true</span> rather than breaking the transport.</p></div><div class="tools"><div class="tool"><b>tavily-search</b>query → /search</div><div class="tool"><b>tavily-extract</b>urls → /extract</div><div class="tool"><b>tavily-map</b>url → /map</div><div class="tool"><b>tavily-crawl</b>url → /crawl (gated)</div><div class="tool"><b>tavily-crawl-confirm</b>token → /crawl</div><div class="tool"><b>tavily-research</b>input → /research</div></div></div></section>
+&lt; 200  · 26 pages crawled · audit: requested/approved/executed</code></pre></div></div><p style="font-size:11.5px;margin-top:10px;color:#8b9096;font-family:var(--mono)">Seven tools, including the two-step crawl approval: request → human approval → confirm → audit line. No keys in the capture.</p></div></section>
+<section style="padding-top:0"><div class="container"><div class="sec-head"><div><div class="eyebrow">Seven tools</div><h2>One adapter. <span class="accent">Seven verbs.</span></h2></div><p class="lead">Tool results are normal MCP content blocks; errors set <span class="mono">isError:true</span> rather than breaking the transport.</p></div><div class="tools"><div class="tool"><b>tavily-search</b>query → /search</div><div class="tool"><b>tavily-search-images</b>queries → /images</div><div class="tool"><b>tavily-extract</b>urls → /extract</div><div class="tool"><b>tavily-map</b>url → /map</div><div class="tool"><b>tavily-crawl</b>url → /crawl (gated)</div><div class="tool"><b>tavily-crawl-confirm</b>token → /crawl</div><div class="tool"><b>tavily-research</b>input → /research</div></div></div></section>
 
 <section style="padding-top:0"><div class="container"><div class="bezel panel" data-reveal><div class="in" style="padding:28px">
 <div class="eyebrow">Human approval</div><h2 style="margin-top:12px">A large crawl <span class="accent">waits for a human.</span></h2>

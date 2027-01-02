@@ -169,6 +169,7 @@ cancels the job, so a dead peer cannot pin a worker.
 | endpoint | implementation |
 |---|---|
 | `POST /news` | the `/search` handler with the news intent (`searchIntent{topic: "news"}`): same cache, accounting and `SearchResponse`, provider query forced to `categories=news`; nothing else is forked |
+| `POST /images` | one SearXNG `categories=images` request per query (1-10), at most four in flight, each with its own timeout derived from the request deadline: the image fields of a SearXNG result (`img_src`, `thumbnail_src`, `url`, `source`, `img_format`, `resolution`) are mapped onto image rows, deduplicated on the image URL and capped by `max_images`. No extraction, no reranking, no cache and no `SEARCH_ENGINES` intersection, because the configured list is a general-web set that can empty an image answer |
 | `POST /extract` | same fetcher, per-request timeout ceiling, optional query reranking |
 | `POST /exa/search` | Exa request/response shape mapped onto the local search pipeline |
 | `POST /exa/contents` | Exa content request mapped onto the local extractor |
