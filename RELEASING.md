@@ -60,11 +60,11 @@ git push origin v1.1.1
 
    | artifact | contents |
    |---|---|
-   | `tavilyd_<version>_linux_amd64.tar.gz` | `tavilyd`, `tavilyd-mcp`, `tavilyd-proxyrelay`, `README.md`, `LICENSE`, `.env.example` |
+   | `tavilyd_<version>_linux_amd64.tar.gz` | `tavilyd`, `tavilyd-mcp`, `tavilyd-proxyrelay`, `tavilyd-chatproxy`, `README.md`, `LICENSE`, `.env.example` |
    | `tavilyd_<version>_linux_arm64.tar.gz` | same |
    | `tavilyd_<version>_darwin_amd64.tar.gz` / `_arm64` | same |
    | `tavilyd_<version>_windows_amd64.zip` / `_arm64` | same, with `.exe` suffixes |
-   | `tavilyd[-mcp|-proxyrelay]_<version>_<os>_<arch>[.exe]` | each tool standalone, so a single binary needs no unpacking |
+   | `tavilyd[-mcp|-proxyrelay|-chatproxy]_<version>_<os>_<arch>[.exe]` | each tool standalone, so a single binary needs no unpacking |
    | `checksums.txt` | sha256 of every archive **and** every standalone binary |
 
 3. creates the GitHub Release with `gh release create … --generate-notes` and
@@ -78,6 +78,7 @@ Registry for the same tag, for `linux/amd64` and `linux/arm64`:
 | `ghcr.io/<owner>/tavilyd` | `Dockerfile` | `1.1.1`, `1.1`, `latest` |
 | `ghcr.io/<owner>/tavilyd-proxyrelay` | `Dockerfile.relay` | `1.1.1`, `1.1`, `latest` |
 | `ghcr.io/<owner>/tavilyd-mcp` | `Dockerfile.mcp` | `1.1.1`, `1.1`, `latest` |
+| `ghcr.io/<owner>/tavilyd-chatproxy` | `Dockerfile.chatproxy` | `1.1.1`, `1.1`, `latest` |
 
 `needs: release` means a red test run or a broken archive stops both the Release
 and the registry push. OCI labels carry the source repo, version and licence.

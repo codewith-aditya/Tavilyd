@@ -78,7 +78,7 @@ If the clone is pinned to a tag:
 
 ```bash
 git fetch --tags
-git checkout v1.2.0
+git checkout v1.3.0
 docker compose up -d --build
 ```
 
@@ -92,7 +92,7 @@ curl -s localhost:8080/health | jq -r '.version'
 ```
 
 The compose image tag is `tavilyd:${TAVILYD_VERSION}`. If `.env` still says
-`TAVILYD_VERSION=1.0.0`, update it to `1.2.0` so the tag matches the checkout.
+`TAVILYD_VERSION=1.0.0`, update it to `1.3.0` so the tag matches the checkout.
 The script warns about this but does not edit `.env`.
 
 ## Backups
@@ -119,9 +119,11 @@ mechanism; this script only handles the single-node Compose services.
 
 - tavilyd keeps the Tavily wire shape across 1.x; additions are new fields or
   new opt-in routes.
-- v1.0.1 → v1.2.0 adds snapshots with stable UIDs, the local index, the
+- v1.0.1 → v1.2.0 added snapshots with stable UIDs, the local index, the
   semantic file store, screenshots, PDF extraction, ranking provenance and the
-  two-container profile. Existing clients keep working.
+  two-container profile.
+- v1.2.0 → v1.3.0 adds `/news`, `session_id`, `cmd/chatproxy`, `/images` and
+  `tavily-search-images`. Existing clients keep working.
 - New optional environment variables: `RERANK_PROVIDER` (`tei` by default,
   `none` for BM25), `PDF_*`, `SCREENSHOT_*`, `INDEX_*`, `VECTOR_STORE`,
   `RESEARCH_SYNTHESIS_TIMEOUT`, `LLM_TIMEOUT` (now 180 s).

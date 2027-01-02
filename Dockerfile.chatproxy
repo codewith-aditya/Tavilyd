@@ -13,7 +13,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 
 COPY . .
 
-ARG VERSION=1.2.0
+ARG VERSION=1.3.0
 ARG TARGETOS=linux
 ARG TARGETARCH=amd64
 
@@ -32,7 +32,7 @@ RUN if ldd /out/chatproxy 2>&1 | grep -qE "=>|libc\.so"; then \
 # ---- runtime stage ---------------------------------------------------------
 FROM gcr.io/distroless/static-debian12:nonroot
 
-ARG VERSION=1.2.0
+ARG VERSION=1.3.0
 LABEL org.opencontainers.image.title="tavilyd-chatproxy" \
       org.opencontainers.image.description="OpenAI-compatible chat gateway that adds search, news and crawl tools backed by tavilyd" \
       org.opencontainers.image.version="${VERSION}" \

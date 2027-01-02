@@ -18,7 +18,7 @@ single-page operational snapshot; README.md is the product documentation.
 | Branch | `release/v1` |
 | Public HEAD at handoff | `83a09ff` |
 | Private HEAD at handoff | `fbc04f4` |
-| Version | `1.2.0` |
+| Version | `1.3.0` |
 | Site | <https://codewith-aditya.github.io/Tavilyd/> |
 
 ### Current milestone (2027-01-02)
@@ -311,7 +311,7 @@ startup. Defaults from `internal/config/config.go` plus compose-only vars.
 | `RERANK_MAX_LENGTH` | `512 (compose)` |
 | `RERANK_PROVIDER` | `tei` (or `none` for BM25-only ranking) |
 | `SEARXNG_SECRET` | `required by compose (openssl rand -hex 32)` |
-| `TAVILYD_VERSION` | `1.2.0` |
+| `TAVILYD_VERSION` | `1.3.0` |
 | `TAVILY_API_KEY` | `(unset; eval comparison only)` |
 
 ## Key management (managed keys)

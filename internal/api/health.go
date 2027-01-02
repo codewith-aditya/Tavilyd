@@ -13,7 +13,7 @@ import (
 // Release binaries get the tag injected (`-X main.buildVersion`), but `go build` and
 // `go run` do not, so this constant has to be bumped with the tag or /health lies
 // about which code is running.
-const Version = "1.2.0"
+const Version = "1.3.0"
 
 type depStatus struct {
 	Status    string `json:"status"`

@@ -111,7 +111,7 @@ serve". Use `/livez` for orchestration and `/health` for the dependency view.
 | `PUBLISH_PORT` | `8080` | host port |
 | `API_KEY` | empty | static bearer token; empty means no auth |
 | `SEARXNG_SECRET` | fixed dev secret | set a random value outside localhost |
-| `TAVILYD_VERSION` | `1.2.0` | image tag |
+| `TAVILYD_VERSION` | `1.3.0` | image tag |
 | `RERANK_PROVIDER` | `none` | fixed; no reranker container |
 | `REDIS_URL` | unreachable `redis:6379` | parsed but never answered; cacheless |
 | `SNAPSHOT_TTL` | server default | snapshot payload and UID TTL |

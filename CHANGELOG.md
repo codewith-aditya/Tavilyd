@@ -6,6 +6,10 @@ tag this repository was cut from.
 
 ## Unreleased
 
+_Nothing yet._
+
+## 1.3.0 — 2027-01-02
+
 ### Added
 
 - **`POST /images` and the `tavily-search-images` MCP tool.** A dedicated image

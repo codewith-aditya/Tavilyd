@@ -16,11 +16,12 @@
 #   tavilyd_<version>_<os>_<arch>[.exe]     standalone server binary
 #   tavilyd-mcp_<version>_<os>_<arch>[.exe]         standalone MCP adapter
 #   tavilyd-proxyrelay_<version>_<os>_<arch>[.exe]  standalone relay
+#   tavilyd-chatproxy_<version>_<os>_<arch>[.exe]   standalone chat gateway
 #   checksums.txt                           sha256 of every file above
 #
 # Each archive contains the API server (`tavilyd`), the MCP adapter
-# (`tavilyd-mcp`), the proxy relay (`tavilyd-proxyrelay`), README, LICENSE and
-# .env.example.
+# (`tavilyd-mcp`), the proxy relay (`tavilyd-proxyrelay`), the chat gateway
+# (`tavilyd-chatproxy`), README, LICENSE and .env.example.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -69,17 +70,18 @@ for target in "${TARGETS[@]}"; do
   build "$GOOS" "$GOARCH" "${dir}/tavilyd" cmd/server
   build "$GOOS" "$GOARCH" "${dir}/tavilyd-mcp" cmd/mcp
   build "$GOOS" "$GOARCH" "${dir}/tavilyd-proxyrelay" cmd/proxyrelay
+  build "$GOOS" "$GOARCH" "${dir}/tavilyd-chatproxy" cmd/chatproxy
 
   suffix=""
   if [ "$GOOS" = "windows" ]; then
     suffix=".exe"
-    for f in tavilyd tavilyd-mcp tavilyd-proxyrelay; do
+    for f in tavilyd tavilyd-mcp tavilyd-proxyrelay tavilyd-chatproxy; do
       mv "${dir}/${f}" "${dir}/${f}.exe"
     done
   fi
   # Standalone copies next to the archives: downloading one binary should not
   # require unpacking a tarball.
-  for f in tavilyd tavilyd-mcp tavilyd-proxyrelay; do
+  for f in tavilyd tavilyd-mcp tavilyd-proxyrelay tavilyd-chatproxy; do
     cp "${dir}/${f}${suffix}" "${OUT}/${f}_${VERSION}_${GOOS}_${GOARCH}${suffix}"
   done
   cp README.md LICENSE .env.example "$dir/"
